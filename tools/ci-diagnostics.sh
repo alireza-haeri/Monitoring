@@ -80,6 +80,14 @@ if grep -qE '^ *Failed [A-Za-z0-9_.]+' "$log"; then
     annotation_count=1
 fi
 
+# --- the summary line, so a green run says how many tests passed ------------------------
+summary="$(grep -E '^(Passed!|Failed!)' "$log" | tail -n 1)"
+if [ -n "$summary" ]; then
+    level="error"
+    case "$summary" in Passed!*) level="notice" ;; esac
+    echo "::${level} title=test summary::$(encode "$summary")"
+fi
+
 # --- whatever the patterns above did not catch -----------------------------------------
 if [ "$annotation_count" -eq 0 ]; then
     tail_text="$(tail -n 60 "$log")"
