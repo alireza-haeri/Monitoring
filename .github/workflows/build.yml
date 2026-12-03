@@ -43,8 +43,8 @@ jobs:
       - name: Show the SDK
         run: dotnet --info
 
-      # A nicety, not the real check: it catches an unbalanced hand edit before the
-      # compiler has to. Skipped where no Python is installed.
+      # A nicety, not the real check: it catches an unbalanced hand edit before the compiler
+      # has to. Skipped where no Python is installed.
       - name: Check that delimiters balance
         continue-on-error: true
         shell: bash
@@ -54,24 +54,73 @@ jobs:
           else echo "no python on this runner, skipping"; fi
 
       - name: Restore
-        run: dotnet restore Web.Monitoring.Tests/Web.Monitoring.Tests.csproj
+        id: restore
+        shell: bash
+        run: |
+          set -o pipefail
+          dotnet restore Web.Monitoring.Tests/Web.Monitoring.Tests.csproj 2>&1 | tee restore.log
 
+      # Build and test are allowed to fail so that the diagnostics step below still runs and
+      # every log is collected; the gate at the end is what fails the job.
       - name: Build
-        run: dotnet build Web.Monitoring.Tests/Web.Monitoring.Tests.csproj -c Release --no-restore
+        id: build
+        if: steps.restore.outcome == 'success'
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          dotnet build Web.Monitoring.Tests/Web.Monitoring.Tests.csproj -c Release --no-restore 2>&1 | tee build.log
 
       - name: Test
-        run: dotnet test Web.Monitoring.Tests/Web.Monitoring.Tests.csproj -c Release --no-build --logger "trx;LogFileName=results.trx" --results-directory TestResults
+        id: test
+        if: steps.build.outcome == 'success'
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          dotnet test Web.Monitoring.Tests/Web.Monitoring.Tests.csproj -c Release --no-build --logger "trx;LogFileName=results.trx" --results-directory TestResults 2>&1 | tee test.log
 
       # Framework-dependent, win-x64: this is the folder that gets copied onto the host.
       # Published in CI so a broken publish is caught here rather than on the server.
       - name: Publish the deployment output
-        run: dotnet publish Web.Monitoring/Web.Monitoring.csproj -c Release -r win-x64 --self-contained false --nologo
+        id: publish
+        if: steps.build.outcome == 'success'
+        shell: bash
+        run: |
+          set -o pipefail
+          dotnet publish Web.Monitoring/Web.Monitoring.csproj -c Release -r win-x64 --self-contained false --nologo 2>&1 | tee publish.log
+
+      # The runner's log lives on a host that is not always reachable from where the branch
+      # is worked on; annotations are part of the check run and always are. This step turns
+      # the logs above into annotations, so a failure is readable from the API as well.
+      - name: Report diagnostics
+        if: always()
+        shell: bash
+        run: |
+          for log in restore.log build.log test.log publish.log; do
+            if [ -f "$log" ]; then bash tools/ci-diagnostics.sh "$log"; fi
+          done
+
+      - name: Gate
+        if: always()
+        shell: bash
+        run: |
+          failed=0
+          for outcome in "${{ steps.restore.outcome }}" "${{ steps.build.outcome }}" "${{ steps.test.outcome }}" "${{ steps.publish.outcome }}"; do
+            echo "step outcome: $outcome"
+            case "$outcome" in
+              failure|cancelled) failed=1 ;;
+            esac
+          done
+          exit "$failed"
 
       - name: Upload the test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: test-results-${{ matrix.os }}
-          path: TestResults/**/*.trx
+          path: |
+            TestResults/**/*.trx
+            *.log
           if-no-files-found: ignore
           retention-days: 14
