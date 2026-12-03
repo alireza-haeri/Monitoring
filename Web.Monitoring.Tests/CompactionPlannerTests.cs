@@ -101,7 +101,7 @@ public class CompactionPlannerTests
         Assert.Equal(9, fallback.NameFilterParameters.Count);
         Assert.Equal("%", fallback.NameFilterParameters[0]);
         Assert.Equal(8, CountOccurrences(fallback.NameFilterSql, "NOT LIKE"));
-        Assert.Contains("%[_]business_%", fallback.NameFilterParameters);
+        Assert.Contains("%[_]business[_]%", fallback.NameFilterParameters);
     }
 
     [Fact]
@@ -115,12 +115,13 @@ public class CompactionPlannerTests
         Assert.Equal(
             new[]
             {
-                "%[_]business_%",                       // business, above it: the three instant rules
-                "%[_]in_flight", "%[_]uptime[_]seconds", "%[_]process[_]*",
-                "%[_]otp_%",                            // otp, above it: those three plus business
-                "%[_]in_flight", "%[_]uptime[_]seconds", "%[_]process[_]*", "%[_]business_%",
-                "%[_]subscription_%",                   // subscription, above it: those four plus otp
-                "%[_]in_flight", "%[_]uptime[_]seconds", "%[_]process[_]*", "%[_]business_%", "%[_]otp_%"
+                "%[_]business[_]%",                     // business; above it: the three instant rules
+                "%[_]in[_]flight", "%[_]uptime[_]seconds", "%[_]process[_]%",
+                "%[_]otp[_]%",                          // otp; above it: those three plus business
+                "%[_]in[_]flight", "%[_]uptime[_]seconds", "%[_]process[_]%", "%[_]business[_]%",
+                "%[_]subscription[_]%",                 // subscription; above it: those four plus otp
+                "%[_]in[_]flight", "%[_]uptime[_]seconds", "%[_]process[_]%",
+                "%[_]business[_]%", "%[_]otp[_]%"
             },
             business.NameFilterParameters);
     }

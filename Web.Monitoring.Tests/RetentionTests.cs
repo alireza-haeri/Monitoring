@@ -50,7 +50,7 @@ public class WildcardMatcherTests
 
     [Theory]
     // The underscore is escaped because T-SQL reads a bare _ as "any single character".
-    [InlineData("acme_business_*", "acme[_]business_%")]
+    [InlineData("acme_business_*", "acme[_]business[_]%")]
     [InlineData("*", "%")]
     [InlineData("a_b", "a[_]b")]
     [InlineData("100%", "100[%]")]
@@ -256,7 +256,7 @@ public class RetentionPolicyEngineTests
     {
         var rule = Engine().ResolveAll(Now, CapacityLevel.Normal).First(candidate => candidate.Pattern == "*_business_*");
 
-        Assert.Equal("%[_]business_%", rule.SqlLikePattern);
+        Assert.Equal("%[_]business[_]%", rule.SqlLikePattern);
     }
 
     [Fact]

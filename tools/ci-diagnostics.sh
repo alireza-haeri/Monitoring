@@ -53,13 +53,31 @@ while IFS= read -r line; do
     [ "$annotation_count" -lt "$limit" ] || break
 done < <(grep -E '\([0-9]+,[0-9]+\): (error|warning) [A-Z]+[0-9]+' "$log" | head -n "$limit")
 
-# --- failed tests ----------------------------------------------------------------------
-if grep -qE '^\s*(Failed|Passed!|Failed!)' "$log"; then
-    while IFS= read -r name; do
-        [ -n "$name" ] || continue
-        echo "::error title=test failure::${name}"
-        annotation_count=$((annotation_count + 1))
-    done < <(grep -oE 'Failed [A-Za-z0-9_.]+' "$log" | sort -u | head -n 20)
+# --- failed tests, with the assertion that failed ---------------------------------------
+# xunit prints the name, then "Error Message:", then the assertion. Keeping the assertion
+# next to the name is the difference between a readable failure and a scroll through a log.
+if grep -qE '^ *Failed [A-Za-z0-9_.]+' "$log"; then
+    awk '
+        function emit() {
+            if (name == "") return
+            message = name
+            if (detail != "") message = message "  ->  " detail
+            gsub(/%/, "%25", message)
+            gsub(/\r/, "", message)
+            print "::error title=test failure::" message
+        }
+        /^ *Failed [A-Za-z0-9_.]+/ { emit(); name = $2; detail = ""; next }
+        /^ *(Passed!|Failed!|Total tests|Test Run)/ { emit(); name = ""; detail = ""; next }
+        name != "" && (/Assert\./ || /Expected/ || /Actual/ || /^ *Error Message:/) {
+            line = $0
+            sub(/^ +/, "", line)
+            sub(/ +$/, "", line)
+            detail = (detail == "" ? line : detail " | " line)
+        }
+        END { emit() }
+    ' "$log" | head -n 40
+
+    annotation_count=1
 fi
 
 # --- whatever the patterns above did not catch -----------------------------------------

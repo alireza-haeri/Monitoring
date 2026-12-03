@@ -47,7 +47,9 @@ public class CapacityLadderTests
         Assert.True(CapacityLevel.AllowsMetricWrites(CapacityLevel.Trim));
         Assert.False(CapacityLevel.AllowsMetricWrites(CapacityLevel.HealthOnly));
         Assert.False(CapacityLevel.AllowsMetricWrites(CapacityLevel.Emergency));
-        Assert.False(CapacityLevel.AllowsMetricWrites(null));
+        // Unknown is not paused: before the first measurement the monitor has to write, or it
+        // would store nothing at all until the capacity engine has run once.
+        Assert.True(CapacityLevel.AllowsMetricWrites(null));
     }
 
     [Fact]
@@ -140,8 +142,9 @@ public class CapacityLadderTests
         Assert.Equal(93, healthOnly);
         Assert.Equal(97, emergency);
 
-        // And the ladder still climbs in the right order with the values as they were typed.
-        Assert.Equal(CapacityLevel.Trim, CapacityLadder.EvaluateLevel(80, options));
+        // And the ladder still climbs in the right order: 80% is above the 75 rung and below
+        // the 85 one, whichever order the four were typed in.
+        Assert.Equal(CapacityLevel.CompactEarly, CapacityLadder.EvaluateLevel(80, options));
     }
 
     [Fact]

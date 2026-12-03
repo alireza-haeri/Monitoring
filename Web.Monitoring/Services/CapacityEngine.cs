@@ -110,21 +110,21 @@ public sealed class CapacityEngine : BackgroundService
 
             case CapacityLevel.HealthOnly:
                 _logger.LogWarning(
-                    "{Database} is at {Percent:0.#}% of its ceiling: metric writes are paused and only health rows are stored "
-                    + "until it falls back below {Threshold}%.",
+                    "{Database} is at {Percent:0.#}% of its {Max} MB ceiling: metric writes are paused and only health rows "
+                    + "are stored until it falls back below {Threshold}%.",
                     snapshot.DatabaseName, snapshot.UsedPercentOfMax, snapshot.MaxMb, _options.OrderedThresholds.HealthOnly);
                 break;
 
             case CapacityLevel.Trim:
                 _logger.LogWarning(
-                    "{Database} is at {Percent:0.#}% of its ceiling: retention is shortened and heavy scrapes pause.",
+                    "{Database} is at {Percent:0.#}% of its {Max} MB ceiling: retention is shortened and heavy scrapes pause.",
                     snapshot.DatabaseName, snapshot.UsedPercentOfMax, snapshot.MaxMb);
                 RequestCompaction();
                 break;
 
             case CapacityLevel.CompactEarly:
                 _logger.LogInformation(
-                    "{Database} is at {Percent:0.#}% of its ceiling: compaction is being asked to run ahead of its schedule.",
+                    "{Database} is at {Percent:0.#}% of its {Max} MB ceiling: compaction is being asked to run ahead of its schedule.",
                     snapshot.DatabaseName, snapshot.UsedPercentOfMax, snapshot.MaxMb);
                 RequestCompaction();
                 break;

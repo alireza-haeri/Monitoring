@@ -147,6 +147,10 @@ public class PrometheusTextParserTests
         var result = PrometheusTextParser.Parse("""m{path="a\"b"} 1""", CollectedAt);
 
         var sample = Assert.Single(result.Samples);
-        Assert.Equal("""{"path":"a\"b"}""", sample.Labels);
+        // The value holds a quote, so the labels JSON has to escape it and still be
+        // readable. Deserialising is the assertion that matters; the exact characters
+        // are an implementation detail of the serializer.
+        using var document = JsonDocument.Parse(sample.Labels!);
+        Assert.Equal("a\"b", document.RootElement.GetProperty("path").GetString());
     }
 }
