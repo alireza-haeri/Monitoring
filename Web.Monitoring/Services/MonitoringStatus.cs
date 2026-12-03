@@ -1,7 +1,7 @@
 namespace Web.Monitoring.Services;
 
 /// <summary>
-/// The verdict <c>/health</c> reports. The words match the ones Web.Api uses, so one
+/// The verdict <c>/health</c> reports. The words match the ones a monitored site uses, so one
 /// Grafana panel can read both services without a lookup table.
 /// </summary>
 public static class MonitoringStatus

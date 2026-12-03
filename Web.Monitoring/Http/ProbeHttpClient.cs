@@ -29,7 +29,7 @@ public sealed class ProbeHttpClient
     }
 
     /// <summary>
-    /// The header Web.Api reads when <c>/metrics</c> is protected. The name is repeated here
+    /// The header the API reads when <c>/metrics</c> is protected. The name is repeated here
     /// because this project references nothing from the repository on purpose; it must stay
     /// identical to <c>MetricsOptions.TokenHeaderName</c> in Shared.Web.
     /// </summary>

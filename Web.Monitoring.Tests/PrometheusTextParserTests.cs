@@ -17,10 +17,10 @@ public class PrometheusTextParserTests
     public void ReadsSamplesWithTheirTypeAndLabels()
     {
         const string exposition = """
-            # HELP sample_http_requests_total Total requests.
-            # TYPE sample_http_requests_total counter
-            sample_http_requests_total{method="GET",status="200"} 123
-            sample_http_requests_total{method="POST",status="500"} 7
+            # HELP acme_http_requests_total Total requests.
+            # TYPE acme_http_requests_total counter
+            acme_http_requests_total{method="GET",status="200"} 123
+            acme_http_requests_total{method="POST",status="500"} 7
             """;
 
         var result = PrometheusTextParser.Parse(exposition, CollectedAt);
@@ -28,7 +28,7 @@ public class PrometheusTextParserTests
         Assert.Equal(0, result.SkippedLines);
         Assert.Equal(2, result.Samples.Count);
 
-        Assert.Equal("sample_http_requests_total", result.Samples[0].MetricName);
+        Assert.Equal("acme_http_requests_total", result.Samples[0].MetricName);
         Assert.Equal("counter", result.Samples[0].MetricType);
         Assert.Equal("""{"method":"GET","status":"200"}""", result.Samples[0].Labels);
         Assert.Equal(123d, result.Samples[0].Value);
@@ -41,7 +41,7 @@ public class PrometheusTextParserTests
     [Fact]
     public void ASeriesWithoutLabelsStoresNoneRatherThanAnEmptyObject()
     {
-        var result = PrometheusTextParser.Parse("sample_uptime_seconds 42\n", CollectedAt);
+        var result = PrometheusTextParser.Parse("acme_uptime_seconds 42\n", CollectedAt);
 
         var sample = Assert.Single(result.Samples);
         Assert.Null(sample.Labels);
@@ -52,7 +52,7 @@ public class PrometheusTextParserTests
     [Fact]
     public void ATrailingTimestampIsIgnoredBecauseTheScrapeMomentIsStoredInstead()
     {
-        var result = PrometheusTextParser.Parse("sample_uptime_seconds 42 1718620800000\n", CollectedAt);
+        var result = PrometheusTextParser.Parse("acme_uptime_seconds 42 1718620800000\n", CollectedAt);
 
         Assert.Equal(42d, Assert.Single(result.Samples).Value);
         Assert.Equal(CollectedAt, result.Samples[0].CollectedAtUtc);
@@ -62,9 +62,9 @@ public class PrometheusTextParserTests
     public void ANotANumberIsDroppedRatherThanStoredAsAValueThatCannotBeReadBack()
     {
         const string exposition = """
-            sample_gauge NaN
-            sample_infinite +Inf
-            sample_finite 1.5
+            acme_gauge NaN
+            acme_infinite +Inf
+            acme_finite 1.5
             """;
 
         var result = PrometheusTextParser.Parse(exposition, CollectedAt);
@@ -72,7 +72,7 @@ public class PrometheusTextParserTests
         // SQL Server FLOAT has no NaN and no infinity, so a stored one would come back as a
         // value no panel can plot and no query can compare.
         var sample = Assert.Single(result.Samples);
-        Assert.Equal("sample_finite", sample.MetricName);
+        Assert.Equal("acme_finite", sample.MetricName);
         Assert.Equal(2, result.SkippedLines);
     }
 
@@ -80,10 +80,10 @@ public class PrometheusTextParserTests
     public void ASummaryFamilyResolvesForItsSumCountAndBucketSeries()
     {
         const string exposition = """
-            # TYPE sample_http_request_duration_seconds summary
-            sample_http_request_duration_seconds_sum 12.5
-            sample_http_request_duration_seconds_count 30
-            sample_http_request_duration_seconds_bucket{le="0.5"} 10
+            # TYPE acme_http_request_duration_seconds summary
+            acme_http_request_duration_seconds_sum 12.5
+            acme_http_request_duration_seconds_count 30
+            acme_http_request_duration_seconds_bucket{le="0.5"} 10
             """;
 
         var result = PrometheusTextParser.Parse(exposition, CollectedAt);
@@ -96,7 +96,7 @@ public class PrometheusTextParserTests
     [Fact]
     public void ASpaceInsideAQuotedLabelDoesNotEndTheSeries()
     {
-        var result = PrometheusTextParser.Parse("""sample_errors_total{route="/a b"} 3""", CollectedAt);
+        var result = PrometheusTextParser.Parse("""acme_errors_total{route="/a b"} 3""", CollectedAt);
 
         var sample = Assert.Single(result.Samples);
         Assert.Equal("""{"route":"/a b"}""", sample.Labels);
@@ -108,13 +108,13 @@ public class PrometheusTextParserTests
     {
         const string exposition = """
             this is not a metric
-            sample_broken{method="GET" 5
-            sample_ok 1
+            acme_broken{method="GET" 5
+            acme_ok 1
             """;
 
         var result = PrometheusTextParser.Parse(exposition, CollectedAt);
 
-        Assert.Equal("sample_ok", Assert.Single(result.Samples).MetricName);
+        Assert.Equal("acme_ok", Assert.Single(result.Samples).MetricName);
         Assert.Equal(2, result.SkippedLines);
     }
 

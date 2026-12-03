@@ -13,12 +13,12 @@ namespace Web.Monitoring.Tests;
 public class WildcardMatcherTests
 {
     [Theory]
-    [InlineData("sample_business_*", "sample_business_operations_total", true)]
-    [InlineData("sample_business_*", "sample_business_amount_rial_total", true)]
-    [InlineData("sample_business_*", "sample_otp_verifications_total", false)]
-    [InlineData("*_in_flight", "sample_http_requests_in_flight", true)]
-    [InlineData("*_in_flight", "sample_http_requests_total", false)]
-    [InlineData("sample_process_*", "sample_process_working_set_bytes", true)]
+    [InlineData("acme_business_*", "acme_business_operations_total", true)]
+    [InlineData("acme_business_*", "acme_business_amount_rial_total", true)]
+    [InlineData("acme_business_*", "acme_otp_verifications_total", false)]
+    [InlineData("*_in_flight", "acme_http_requests_in_flight", true)]
+    [InlineData("*_in_flight", "acme_http_requests_total", false)]
+    [InlineData("acme_process_*", "acme_process_working_set_bytes", true)]
     [InlineData("*", "anything_at_all", true)]
     [InlineData("a*b*c", "axxbyyc", true)]
     [InlineData("a*c", "ac", true)]
@@ -34,22 +34,23 @@ public class WildcardMatcherTests
     [Fact]
     public void MatchingIsCaseInsensitiveBecauseSqlServerComparesMetricNamesThatWay()
     {
-        Assert.True(WildcardMatcher.IsMatch("WAGECORE_BUSINESS_*", "sample_business_total"));
-        Assert.True(WildcardMatcher.IsMatch("sample_business_*", "WAGECORE_BUSINESS_TOTAL"));
+        Assert.True(WildcardMatcher.IsMatch("ACME_BUSINESS_*", "acme_business_total"));
+        Assert.True(WildcardMatcher.IsMatch("acme_business_*", "ACME_BUSINESS_TOTAL"));
     }
 
     [Fact]
     public void AMissingNameOrPatternNeverMatchesAnythingUnexpected()
     {
-        Assert.False(WildcardMatcher.IsMatch(null, "sample_x"));
-        Assert.False(WildcardMatcher.IsMatch("", "sample_x"));
+        Assert.False(WildcardMatcher.IsMatch(null, "acme_x"));
+        Assert.False(WildcardMatcher.IsMatch("", "acme_x"));
         Assert.True(WildcardMatcher.IsMatch("*", null));
         Assert.True(WildcardMatcher.IsMatch(null, null));
-        Assert.False(WildcardMatcher.IsMatch("sample_*", null));
+        Assert.False(WildcardMatcher.IsMatch("acme_*", null));
     }
 
     [Theory]
-    [InlineData("sample_business_*", "sample_business_%")]
+    // The underscore is escaped because T-SQL reads a bare _ as "any single character".
+    [InlineData("acme_business_*", "acme[_]business_%")]
     [InlineData("*", "%")]
     [InlineData("a_b", "a[_]b")]
     [InlineData("100%", "100[%]")]
@@ -81,14 +82,14 @@ public class RetentionPolicyEngineTests
         new(() => options ?? new RetentionOptions());
 
     [Theory]
-    [InlineData("sample_business_operations_total", "business")]
-    [InlineData("sample_otp_verifications_total", "business")]
-    [InlineData("sample_subscription_payments_submitted_total", "business")]
-    [InlineData("sample_http_requests_in_flight", "instant")]
-    [InlineData("sample_uptime_seconds", "instant")]
-    [InlineData("sample_process_working_set_bytes", "instant")]
-    [InlineData("sample_http_route_requests_total", "routes")]
-    [InlineData("sample_db_commands_by_source_total", "routes")]
+    [InlineData("acme_business_operations_total", "business")]
+    [InlineData("acme_otp_verifications_total", "business")]
+    [InlineData("acme_subscription_payments_submitted_total", "business")]
+    [InlineData("acme_http_requests_in_flight", "instant")]
+    [InlineData("acme_uptime_seconds", "instant")]
+    [InlineData("acme_process_working_set_bytes", "instant")]
+    [InlineData("acme_http_route_requests_total", "routes")]
+    [InlineData("acme_db_commands_by_source_total", "routes")]
     [InlineData("some_metric_nobody_configured", "default")]
     public void TheFirstMatchingRuleOwnsTheMetric(string metricName, string expectedRule)
     {
@@ -253,9 +254,9 @@ public class RetentionPolicyEngineTests
     [Fact]
     public void TheSqlLikeFormOfAPatternIsCarriedAlongsideIt()
     {
-        var rule = Engine().ResolveAll(Now, CapacityLevel.Normal).Single(candidate => candidate.Pattern == "sample_business_*");
+        var rule = Engine().ResolveAll(Now, CapacityLevel.Normal).First(candidate => candidate.Pattern == "*_business_*");
 
-        Assert.Equal("sample_business_%", rule.SqlLikePattern);
+        Assert.Equal("%[_]business_%", rule.SqlLikePattern);
     }
 
     [Fact]

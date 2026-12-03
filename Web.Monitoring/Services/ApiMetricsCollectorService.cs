@@ -1,7 +1,7 @@
 namespace Web.Monitoring.Services;
 
 /// <summary>
-/// Probe 2: scrapes Web.Api's <c>/metrics</c> on the configured interval and appends one row
+/// Probe 2: scrapes the API's <c>/metrics</c> on the configured interval and appends one row
 /// per sample to <c>dbo.MetricSamples</c>. One row per metric and label set is the shape a
 /// time-series panel in Grafana reads directly, so the row count follows the number of
 /// series the API exposes, not the number of requests made.
@@ -74,7 +74,7 @@ public sealed class ApiMetricsCollectorService : MonitoredBackgroundService
             : $"stored {parsed.Samples.Count} samples, skipped {parsed.SkippedLines} lines";
 
         Logger.LogInformation(
-            "Web.Api metrics collected in {DurationMs:0}ms: {Message}.",
+            "API metrics collected in {DurationMs:0}ms: {Message}.",
             response.Duration.TotalMilliseconds, message);
 
         return new ProbeOutcome(response.StatusCode, message);

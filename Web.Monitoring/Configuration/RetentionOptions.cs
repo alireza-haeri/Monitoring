@@ -98,7 +98,7 @@ public sealed class RetentionOptions
         new RetentionRule
         {
             Name = "instant",
-            Pattern = "sample_process_*",
+            Pattern = "*_process_*",
             RawRetentionMinutes = 60,
             Levels = { new RollupLevel { BucketMinutes = 60, RetentionDays = 2 } }
         },
@@ -109,7 +109,7 @@ public sealed class RetentionOptions
         new RetentionRule
         {
             Name = "business",
-            Pattern = "sample_business_*",
+            Pattern = "*_business_*",
             RawRetentionMinutes = 2 * 1440,
             Levels =
             {
@@ -121,7 +121,7 @@ public sealed class RetentionOptions
         new RetentionRule
         {
             Name = "business",
-            Pattern = "sample_otp_*",
+            Pattern = "*_otp_*",
             RawRetentionMinutes = 2 * 1440,
             Levels =
             {
@@ -133,7 +133,7 @@ public sealed class RetentionOptions
         new RetentionRule
         {
             Name = "business",
-            Pattern = "sample_subscription_*",
+            Pattern = "*_subscription_*",
             RawRetentionMinutes = 2 * 1440,
             Levels =
             {
@@ -148,7 +148,7 @@ public sealed class RetentionOptions
         new RetentionRule
         {
             Name = "routes",
-            Pattern = "sample_http_route_*",
+            Pattern = "*_http_route_*",
             RawRetentionMinutes = 6 * 60,
             Levels =
             {
@@ -159,7 +159,7 @@ public sealed class RetentionOptions
         new RetentionRule
         {
             Name = "routes",
-            Pattern = "sample_db_*",
+            Pattern = "*_db_*",
             RawRetentionMinutes = 6 * 60,
             Levels =
             {
@@ -187,7 +187,7 @@ public sealed class RetentionRule
 
     /// <summary>
     /// A metric-name pattern. <c>*</c> matches any run of characters, including none, anywhere in
-    /// the name, so <c>sample_business_*</c> covers every business counter and <c>*</c> covers
+    /// the name, so <c>*_business_*</c> covers every business counter of any application and <c>*</c> covers
     /// everything. The first rule in the list that matches a metric owns it, which is why the
     /// catch-all belongs last.
     /// </summary>

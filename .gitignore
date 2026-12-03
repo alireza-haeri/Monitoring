@@ -22,17 +22,41 @@ publish/
 solutionUserOptions
 
 # ---------------------------------------------------------------------------
-# Secrets. The Grafana stack reads its SQL password and admin password from
-# grafana/.env, which is copied from grafana/.env.example and never committed.
+# Secrets and machine-specific configuration.
+#
+# Only appsettings.json is tracked. Every environment-specific copy is ignored, so a
+# connection string with a password, a Development override or a local port can be added
+# without any chance of being committed:
+#
+#   appsettings.json              tracked  - the defaults, no secrets
+#   appsettings.Development.json  ignored
+#   appsettings.Production.json   ignored
+#   appsettings.Anything.json     ignored
+#   secrets.json                  ignored  - dotnet user secrets
+#   *.pfx / *.p12                 ignored  - certificates
 # ---------------------------------------------------------------------------
+appsettings.*.json
+!appsettings.json
+secrets.json
 .env
 .env.*
 !.env.example
 *.pfx
 *.p12
-secrets.json
-appsettings.Production.json
-appsettings.Local.json
+
+# Publish profiles carry server names and, for FTP/MSDeploy, credentials.
+Properties/PublishProfiles/
+*.pubxml
+*.pubxml.user
+
+# ---------------------------------------------------------------------------
+# Deployment assets that belong to a deployment, not to this repository: the Grafana
+# stack (data source, dashboard, compose file, .env with the SQL password) and the
+# analysis notes written against one particular database. Both stay on the machine
+# they were written on and are deliberately not part of the public repository.
+# ---------------------------------------------------------------------------
+Web.Monitoring/grafana/
+Web.Monitoring/docs/
 
 # ---------------------------------------------------------------------------
 # Local tooling output

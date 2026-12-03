@@ -35,7 +35,7 @@ public sealed class MonitoringOptions
     /// </summary>
     public List<ProbeOptions> HealthTargets { get; set; } = new();
 
-    /// <summary>Scrapes Web.Api's <c>/metrics</c> and stores one row per sample.</summary>
+    /// <summary>Scrapes the API's <c>/metrics</c> and stores one row per sample.</summary>
     public ProbeOptions ApiMetrics { get; set; } = new();
 
     public TimeSpan HttpTimeout => TimeSpan.FromSeconds(Math.Clamp(HttpTimeoutSeconds, 1, 300));

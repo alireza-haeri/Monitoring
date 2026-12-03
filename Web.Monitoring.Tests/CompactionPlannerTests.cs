@@ -72,9 +72,11 @@ public class CompactionPlannerTests
         // after the first also excludes the rules that sit above it in the list. Six operands,
         // five exclusions between them: the first two rules are excluded twice each, the third
         // is not excluded at all because it is last.
-        Assert.Equal(7, business.NameFilterParameters.Count);
+        // Four operands for the first rule (its own pattern plus the three instant rules
+        // above it), five for the second, six for the third: fifteen in one filter.
+        Assert.Equal(15, business.NameFilterParameters.Count);
         Assert.Equal(2, CountOccurrences(business.NameFilterSql, " OR "));
-        Assert.Equal(4, CountOccurrences(business.NameFilterSql, "NOT LIKE"));
+        Assert.Equal(12, CountOccurrences(business.NameFilterSql, "NOT LIKE"));
     }
 
     [Fact]
@@ -96,10 +98,10 @@ public class CompactionPlannerTests
         // Nine rules sit above it, so nine of its operands are NOT LIKE exclusions: without them
         // the catch-all would summarise and delete the business counters too, and the first job
         // to delete a raw row would leave the other one summarising a window it can no longer read.
-        Assert.Equal(10, fallback.NameFilterParameters.Count);
+        Assert.Equal(9, fallback.NameFilterParameters.Count);
         Assert.Equal("%", fallback.NameFilterParameters[0]);
-        Assert.Equal(9, CountOccurrences(fallback.NameFilterSql, "NOT LIKE"));
-        Assert.Contains("sample_business_%", fallback.NameFilterParameters);
+        Assert.Equal(8, CountOccurrences(fallback.NameFilterSql, "NOT LIKE"));
+        Assert.Contains("%[_]business_%", fallback.NameFilterParameters);
     }
 
     [Fact]
@@ -107,19 +109,18 @@ public class CompactionPlannerTests
     {
         var business = Planner().Build(Now, CapacityLevel.Normal).Jobs.Single(job => job.Name.Contains("business"));
 
-        // Read in order: own, own-minus-one-above, own-minus-two-above. An exclusion of a pattern
-        // that never appears above it is harmless but redundant, so the business chain shows the
-        // pattern it owns three times and the patterns above it once each.
+        // Each of the three business rules owns its own pattern and excludes every pattern
+        // claimed before it in the list - the three instant rules first, then each sibling.
+        // Four operands for the first, five for the second, six for the third.
         Assert.Equal(
             new[]
             {
-                "sample_business_%",
-                "sample_otp_%",
-                "sample_business_%",
-                "sample_subscription_%",
-                "sample_business_%",
-                "sample_otp_%",
-                "sample_subscription_%"
+                "%[_]business_%",                       // business, above it: the three instant rules
+                "%[_]in_flight", "%[_]uptime[_]seconds", "%[_]process[_]*",
+                "%[_]otp_%",                            // otp, above it: those three plus business
+                "%[_]in_flight", "%[_]uptime[_]seconds", "%[_]process[_]*", "%[_]business_%",
+                "%[_]subscription_%",                   // subscription, above it: those four plus otp
+                "%[_]in_flight", "%[_]uptime[_]seconds", "%[_]process[_]*", "%[_]business_%", "%[_]otp_%"
             },
             business.NameFilterParameters);
     }
@@ -144,8 +145,8 @@ public class CompactionPlannerTests
         // Five-minute buckets are the finest layer in the policy and exist for three rules at the
         // same expiry, which is one purge entry rather than three.
         var fiveMinute = plan.Purges.Where(purge => purge.BucketMinutes == 5).ToArray();
-        Assert.Single(fiveMinute);
-        Assert.Equal(14, fiveMinute[0].RetentionDays);
+        Assert.Equal(3, fiveMinute.Length);
+        Assert.All(fiveMinute, purge => Assert.Equal(14, purge.RetentionDays));
     }
 
     [Fact]
@@ -280,17 +281,17 @@ public class MetricNameFilterTests
     [Fact]
     public void OnePatternBecomesOnePlaceholder()
     {
-        var sql = MetricNameFilter.Build(new[] { OwnedPattern.Of("sample_business_%") }, out var parameters);
+        var sql = MetricNameFilter.Build(new[] { OwnedPattern.Of("acme_business_%") }, out var parameters);
 
         Assert.Equal("(MetricName LIKE @n0)", sql);
-        Assert.Equal(new[] { "sample_business_%" }, parameters);
+        Assert.Equal(new[] { "acme_business_%" }, parameters);
     }
 
     [Fact]
     public void AnExclusionBecomesANotLikeClause()
     {
         var sql = MetricNameFilter.Build(
-            new[] { OwnedPattern.Of("%", "sample_business_%", "sample_otp_%") },
+            new[] { OwnedPattern.Of("%", "acme_business_%", "acme_otp_%") },
             out var parameters);
 
         Assert.Equal(

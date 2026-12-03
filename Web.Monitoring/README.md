@@ -1,12 +1,11 @@
 # Web.Monitoring
 
-A small, self-contained uptime and metrics collector for the Sample deployment. It probes
-every site on its own address, stores what it sees in SQL Server, and answers `/health` with
-the state of those probes.
+A small, self-contained uptime and metrics collector. It probes every site you point it at
+on its own address, stores what it sees in SQL Server, and answers `/health` with the state of
+those probes - including what its own storage engine is doing about the size of its database.
 
-It references **no other project in this repository**, is **not part of `Sample.slnx`**,
-and is **not built, published or deployed by `.github/workflows/ci.yml` or
-`.github/workflows/publish-release.yml`**. Build it and run it on its own.
+It is standalone: it references no other project, has exactly one dependency
+(`Microsoft.Data.SqlClient`), and builds, tests and publishes on its own.
 
 ## The probes
 
@@ -14,7 +13,7 @@ and is **not built, published or deployed by `.github/workflows/ci.yml` or
 |---|---|---|
 | `self-health` | this host's own `/health` | logs only - it proves the monitor is still listening |
 | `health:<Target>` | one `Monitoring:HealthTargets` entry per site | one row per attempt in `dbo.HealthChecks`, labelled with `Target` |
-| `api-metrics` | `Web.Api` `/metrics` (Prometheus text) | one row per sample in `dbo.MetricSamples` |
+| `api-metrics` | the API's `/metrics` (Prometheus text) | one row per sample in `dbo.MetricSamples` |
 
 The health targets are a list, not a fixed set of probes: the same `HealthProbeService` runs
 once per entry, each with its own url, interval and start delay. Today it points at every part
@@ -22,9 +21,9 @@ of the deployment, and each one answers for itself:
 
 | Target | Url in the tracked file | Url in a deployment | Who answers |
 |---|---|---|---|
-| `Web.Api` | `http://localhost:5105/health` | `https://api.example.com/health` | the API: `api` (itself) and `database` |
-| `Web.Ui.Landing` | `http://localhost:5213/health` | `https://example.com/health` | the landing site, from its own host |
-| `Web.Ui` | `http://localhost:5212/health.json` | `https://app.example.com/health.json` | a static file in the panel's `wwwroot`, served by its host |
+| `api` | `http://localhost:5105/health` | `https://api.example.com/health` | the API: itself and its database |
+| `landing` | `http://localhost:5213/health` | `https://example.com/health` | the marketing site, from its own host |
+| `ui` | `http://localhost:5212/health.json` | `https://app.example.com/health.json` | a static file in the panel's `wwwroot` |
 
 A deployment sets those addresses in the environment, one field at a time - a list cannot be
 replaced as a whole, so the tracked file stays the entry list:
@@ -73,7 +72,7 @@ is never able to stop the monitor. `/health` reports the current state:
   "uptimeSeconds": 4211.5,
   "probes": [
     {
-      "name": "health:Web.Api",
+      "name": "health:api",
       "enabled": true,
       "state": "healthy",
       "lastRunUtc": "2026-10-12T09:14:58.0000000+00:00",
@@ -122,8 +121,8 @@ Each probe block:
 | `Enabled` | `false` disables the probe without deleting the rest of its settings. |
 | `Url` | Absolute url to call. |
 | `Target` | Label stored on the health rows, and the name the probe reports under. Required by a `HealthTargets` entry; an entry without one is ignored at startup with a warning, and a repeated name is refused, because rows that share a name cannot be told apart. |
-| `Token` | Sent as the `X-Metrics-Token` header on every call this probe makes. Set it when `Web.Api` protects `/metrics` (`Metrics__Token`); empty for a probe that calls an open endpoint. `/health` never asks for a token. |
-| `IntervalSeconds` | How often the probe runs. Never below 5 seconds - `Web.Api` rate limits 120 requests per minute per IP. |
+| `Token` | Sent as the `X-Metrics-Token` header on every call this probe makes. Set it when the API protects `/metrics` (`Metrics__Token`); empty for a probe that calls an open endpoint. `/health` never asks for a token. |
+| `IntervalSeconds` | How often the probe runs. Never below 5 seconds - the API rate limits 120 requests per minute per IP. |
 | `InitialDelaySeconds` | **The stagger.** How long this probe waits before its first run. |
 
 ### Adding a site
@@ -133,14 +132,14 @@ Append an entry to `Monitoring:HealthTargets` and restart the monitor:
 ```jsonc
 {
   "Enabled": true,
-  "Target": "Web.Something",          // the label stored in dbo.HealthChecks
-  "Url": "https://something.example.com/health",
+  "Target": "reports",              // the label stored in dbo.HealthChecks
+  "Url": "https://reports.example.com/health",
   "IntervalSeconds": 60,
   "InitialDelaySeconds": 60           // keep it out of step with the others
 }
 ```
 
-The probe appears as `health:Web.Something` on the monitor's own `/health`, as a new value in
+The probe appears as `health:reports` on the monitor's own `/health`, as a new value in
 Grafana's `$target` dropdown, and in the "service status timeline" panels without any change
 to the dashboard - those read the stored report body, whatever it contains. A deployment sets
 the entry through the environment one field at a time, e.g.
@@ -165,14 +164,14 @@ health endpoint the monitor cannot read is a deployment mistake, not a status.
 
 ### The token, when `/metrics` is protected
 
-`Web.Api` answers `/metrics` with **401** unless the `X-Metrics-Token` header matches its
+the API answers `/metrics` with **401** unless the `X-Metrics-Token` header matches its
 `Metrics__Token` setting. The endpoint carries business numbers - sign-ups, receipts,
 subscriptions, payroll volume - so a deployment that exposes the API to the internet sets
 that value in the environment; a `Token` of `""` on both sides is the local default and means
 the endpoint is open.
 
 ```jsonc
-// Web.Api  -> Metrics__Token
+// the API  -> Metrics__Token
 // Monitor  -> Monitoring__ApiMetrics__Token, the same secret
 "ApiMetrics": { "Url": "https://api.example.com/metrics", "Token": "the-shared-secret" }
 ```
@@ -189,9 +188,9 @@ uses a 20-second step:
 
 ```jsonc
 "HealthTargets": [
-  { "Target": "Web.Api",        "IntervalSeconds": 60, "InitialDelaySeconds": 0  },
-  { "Target": "Web.Ui.Landing", "IntervalSeconds": 60, "InitialDelaySeconds": 20 },
-  { "Target": "Web.Ui",         "IntervalSeconds": 60, "InitialDelaySeconds": 40 }
+  { "Target": "the API",        "IntervalSeconds": 60, "InitialDelaySeconds": 0  },
+  { "Target": "the landing site", "IntervalSeconds": 60, "InitialDelaySeconds": 20 },
+  { "Target": "the panel",         "IntervalSeconds": 60, "InitialDelaySeconds": 40 }
 ],
 "ApiMetrics": { "IntervalSeconds": 60, "InitialDelaySeconds": 60 }
 ```
@@ -207,7 +206,7 @@ CREATE TABLE dbo.MetricSamples
 (
     Id             BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_MetricSamples PRIMARY KEY,
     CollectedAtUtc DATETIME2(3)   NOT NULL,   -- the time column
-    MetricName     NVARCHAR(200)  NOT NULL,   -- sample_http_requests_total, ...
+    MetricName     NVARCHAR(200)  NOT NULL,   -- app_http_requests_total, ...
     MetricType     NVARCHAR(32)   NULL,       -- counter / gauge / summary / histogram
     Labels         NVARCHAR(1000) NULL,       -- {"status":"2xx"} - JSON, so JSON_VALUE works
     Value          FLOAT          NOT NULL    -- NaN and ±Infinity are dropped, SQL cannot hold them
@@ -217,7 +216,7 @@ CREATE TABLE dbo.HealthChecks
 (
     Id             BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_HealthChecks PRIMARY KEY,
     CheckedAtUtc   DATETIME2(3)   NOT NULL,   -- the time column
-    Target         NVARCHAR(100)  NOT NULL,   -- Web.Api / Web.Ui / Web.Ui.Landing
+    Target         NVARCHAR(100)  NOT NULL,   -- one label per site: api, landing, ui
     Status         NVARCHAR(32)   NOT NULL,   -- Healthy / Degraded / Unhealthy / Unreachable / Unknown
     HttpStatusCode INT            NULL,       -- NULL when the target never answered
     DurationMs     INT            NOT NULL,
@@ -241,7 +240,7 @@ SELECT
     MAX(Value) AS value
 FROM dbo.MetricSamples
 WHERE $__timeFilter(CollectedAtUtc)
-  AND MetricName = 'sample_http_requests_total'
+  AND MetricName = 'app_http_requests_total'
 GROUP BY $__timeGroup(CollectedAtUtc, '5m'), Labels
 ORDER BY time;
 
@@ -267,7 +266,7 @@ For an alert rule, the simplest condition is "the newest row of that site is not
 ```sql
 SELECT TOP (1) CheckedAtUtc AS time, CASE WHEN Status = 'Healthy' THEN 0 ELSE 1 END AS failing
 FROM dbo.HealthChecks
-WHERE Target = 'Web.Api'   -- one rule per site, or group by Target in a single panel
+WHERE Target = 'api'   -- one rule per site, or group by Target in a single panel
 ORDER BY CheckedAtUtc DESC;
 ```
 
@@ -280,9 +279,11 @@ release pipeline, so nothing rewrites the copy already on whichever host runs it
 
 ## Seeing the data
 
-`grafana/` in this folder holds a ready dashboard (`dashboards/sample-api-monitoring.json`),
-a provisioned SQL Server data source, a `docker-compose.yml` that starts Grafana with both
-already wired, a `deploy-dashboard.sh` for an existing Grafana installation, and a recipe book
-for alert rules. See [`grafana/README.md`](grafana/README.md). Those files are repository
-assets only: they are excluded from this project's publish output and no workflow builds,
-publishes or deploys them.
+The tables are ordinary SQL Server tables with ordinary indexes, so any SQL client reads them.
+Two queries below are enough to start: one per-metric time series and one uptime percentage.
+
+Dashboards are deliberately **not** shipped with this repository. The shape of a dashboard
+depends on which metrics an application exports, so they belong next to the application they
+describe rather than in a generic collector. The `grafana/` folder that used to live here is
+excluded from the repository; add your own under `docs/` or beside your dashboard code.
+

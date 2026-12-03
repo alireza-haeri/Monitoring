@@ -1,7 +1,7 @@
 namespace Web.Monitoring.Metrics;
 
 /// <summary>
-/// Reads the Prometheus text format (0.0.4) that Web.Api serves from <c>/metrics</c> and
+/// Reads the Prometheus text format (0.0.4) that an API serves from <c>/metrics</c> and
 /// turns every sample line into a row: family name, type, labels, value. One row per
 /// metric and label set is what makes the table a plain time series for Grafana.
 /// </summary>
@@ -11,7 +11,7 @@ public static class PrometheusTextParser
 
     /// <summary>
     /// A summary or histogram is declared once under its family name
-    /// (<c># TYPE sample_http_request_duration_seconds summary</c>) while its samples are
+    /// (<c># TYPE app_http_request_duration_seconds summary</c>) while its samples are
     /// the <c>_sum</c>, <c>_count</c> and <c>_bucket</c> series, so the suffix resolves the
     /// family of those lines.
     /// </summary>

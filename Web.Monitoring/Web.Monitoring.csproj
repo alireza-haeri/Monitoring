@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
     <PropertyGroup>
-        <!-- Standalone by design: nothing here references another Sample project, so
+        <!-- Standalone by design: nothing here references another project, so
              the monitor can be built, run and hosted on its own. Central package
              management is switched off on purpose - this project carries its own
              package versions and never touches the shared src/Directory.Packages.props,
@@ -40,9 +40,11 @@
     </ItemGroup>
 
     <ItemGroup>
-        <!-- The Grafana dashboards and provisioning files belong to the repository, not to
-             the running monitor: the Web SDK would otherwise publish every .json and
-             .yml under this folder as application content. -->
+        <!-- A deployment's own assets - dashboards, a compose file, a .env with the SQL
+             password - belong beside the project on the machine that runs it, not in the
+             public repository, so grafana/ is git-ignored. This keeps them out of the
+             publish output as well: the Web SDK would otherwise treat every .json and .yml
+             under the project folder as application content. -->
         <Content Remove="grafana/**" />
         <None Include="grafana/**" />
     </ItemGroup>

@@ -1,7 +1,7 @@
 namespace Web.Monitoring.Http;
 
 /// <summary>
-/// The document Web.Api answers <c>/health</c> with. Storing <c>status</c> is the point;
+/// The document a monitored site answers <c>/health</c> with. Storing <c>status</c> is the point;
 /// the check list is kept whole in the payload column so a reader can see afterwards
 /// which dependency failed and how long it took.
 /// </summary>

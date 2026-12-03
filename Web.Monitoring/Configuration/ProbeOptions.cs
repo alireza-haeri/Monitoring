@@ -21,7 +21,7 @@ public sealed class ProbeOptions
     public string? Target { get; set; }
 
     /// <summary>
-    /// Sent as the <c>X-Metrics-Token</c> header on every call this probe makes. Web.Api's
+    /// Sent as the <c>X-Metrics-Token</c> header on every call this probe makes. The API's
     /// <c>/metrics</c> answers 401 without it when a token is configured there
     /// (<c>Metrics__Token</c>); a <c>/health</c> endpoint never asks for one.
     /// </summary>
@@ -38,7 +38,7 @@ public sealed class ProbeOptions
     public int InitialDelaySeconds { get; set; }
 
     /// <summary>
-    /// Never below five seconds. Web.Api allows 120 requests per minute per IP, and a
+    /// Never below five seconds. Many APIs rate limit around 120 requests per minute per IP, and a
     /// probe that ignores that budget gets answered with 429 instead of data.
     /// </summary>
     public TimeSpan Interval => TimeSpan.FromSeconds(Math.Max(5, IntervalSeconds));

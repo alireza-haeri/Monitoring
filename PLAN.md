@@ -135,9 +135,9 @@ FROM sys.database_files;
 
 | الگو | raw | لایه‌ها |
 |---|---|---|
-| `sample_http_requests_in_flight`, `*_uptime_seconds`, `*_process_*` (پرنوسان/لحظه‌ای) | ۱ ساعت | `60m:2d` |
-| `sample_business_*`, `sample_otp_*`, `sample_subscription_*` (شمارنده‌های مهم کسب‌وکار) | ۲ روز | `5m:14d`, `60m:90d`, `1440m:365d` |
-| `sample_http_route_*`, `sample_db_*` | ۶ ساعت | `15m:7d`, `60m:60d` |
+| `*_in_flight`, `*_uptime_seconds`, `*_process_*` (پرنوسان/لحظه‌ای) | ۱ ساعت | `60m:2d` |
+| `*_business_*`, `*_otp_*`, `*_subscription_*` (شمارنده‌های مهم کسب‌وکار) | ۲ روز | `5m:14d`, `60m:90d`, `1440m:365d` |
+| `*_http_route_*`, `*_db_*` | ۶ ساعت | `15m:7d`, `60m:60d` |
 | بقیه (`*`) | ۲۴ ساعت | `60m:30d` |
 | `HealthChecks` | ۴۸ ساعت | `60m:180d` |
 

@@ -152,7 +152,7 @@ static List<ProbeOptions> ReadHealthTargets(
 
     var targets = new List<ProbeOptions>();
     // Case-insensitive on purpose: SQL Server compares these labels that way by default, so
-    // Web.Api and web.api would be two probes writing rows one dashboard line treats as one.
+    // Api and api would be two probes writing rows one dashboard line treats as one.
     var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     foreach (var entry in configured)

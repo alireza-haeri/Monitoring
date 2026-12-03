@@ -16,7 +16,15 @@ public sealed class StorageState
     private readonly bool _engineEnabled;
 
     private volatile CapacitySnapshot? _capacity;
-    private volatile DateTimeOffset? _lastCapacityCheckUtc;
+
+    /// <summary>
+    /// When the database was last measured, as ticks, or zero when it never has been. It is
+    /// stored this way rather than as a nullable <see cref="DateTimeOffset"/> because a
+    /// <c>volatile</c> field may only be a reference type (or one of a short list of others),
+    /// and a nullable value type is not one of them - the compiler says so, correctly.
+    /// </summary>
+    private long _lastCapacityCheckUtcTicks;
+
     private volatile CompactionRunSnapshot? _lastCompaction;
     private volatile CompactionRunSnapshot? _lastEmergencyPurge;
     private volatile StorageErrorSnapshot? _lastError;
@@ -33,6 +41,9 @@ public sealed class StorageState
     /// <summary>The latest measurement, or null when none has been taken yet.</summary>
     public CapacitySnapshot? Capacity => _capacity;
 
+    /// <summary>When the database was last measured, or null when it never has been.</summary>
+    public DateTimeOffset? LastCapacityCheckUtc => FromTicks(Volatile.Read(ref _lastCapacityCheckUtcTicks));
+
     /// <summary>
     /// Whether raw metric rows may still be written. Above the health-only rung they may not:
     /// health rows are what tells you the service is down, and keeping that last line of
@@ -43,11 +54,12 @@ public sealed class StorageState
     public void ReportCapacity(CapacitySnapshot snapshot)
     {
         _capacity = snapshot;
-        _lastCapacityCheckUtc = DateTimeOffset.UtcNow;
+        Volatile.Write(ref _lastCapacityCheckUtcTicks, DateTimeOffset.UtcNow.Ticks);
     }
 
     /// <summary>Records that a measurement was attempted and produced nothing (the database was unreachable).</summary>
-    public void ReportCapacityUnavailable(DateTimeOffset checkedAtUtc) => _lastCapacityCheckUtc = checkedAtUtc;
+    public void ReportCapacityUnavailable(DateTimeOffset checkedAtUtc) =>
+        Volatile.Write(ref _lastCapacityCheckUtcTicks, checkedAtUtc.Ticks);
 
     public void ReportCompaction(CompactionRunSnapshot run) => _lastCompaction = run;
 
@@ -85,12 +97,15 @@ public sealed class StorageState
     public StorageSnapshot Snapshot() => new(
         EngineEnabled: _engineEnabled,
         Capacity: _capacity,
-        LastCapacityCheckUtc: _lastCapacityCheckUtc,
+        LastCapacityCheckUtc: LastCapacityCheckUtc,
         LastCompaction: _lastCompaction,
         LastEmergencyPurge: _lastEmergencyPurge,
         WriteFaults: Interlocked.Read(ref _writeFaults),
         MetricWritesPaused: MetricWritesPaused,
         LastError: _lastError);
+
+    private static DateTimeOffset? FromTicks(long ticks) =>
+        ticks <= 0 ? null : new DateTimeOffset(ticks, TimeSpan.Zero);
 
     private static string Trim(string message)
     {

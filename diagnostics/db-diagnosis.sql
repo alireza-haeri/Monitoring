@@ -1,9 +1,9 @@
 /* ============================================================================
-   Web.Monitoring DB diagnosis — READ-ONLY
+   Web.Monitoring database diagnosis — READ-ONLY
    ----------------------------------------------------------------------------
-   Run this in SSMS / Azure Data Studio / the databaseasp.net query console
-   against: monitoring @ monitoring.public.databaseasp.net
-   Then send the full output back for analysis.
+   Run this in SSMS, Azure Data Studio or any query console, against the database
+   the monitor writes to (Monitoring:ConnectionString). Nothing here needs more
+   than db_datareader plus view rights on the catalog.
 
    Nothing in this script writes, alters or deletes anything.
    The OPTIONAL cleanup section at the very bottom is commented out on purpose.
@@ -156,15 +156,18 @@ GROUP BY MetricName, Labels
 ORDER BY Cnt DESC;
 GO
 
-/* ---- 17) Row split by metric-name prefix ---------------------------------- */
-SELECT
-  (SELECT COUNT(*) FROM dbo.MetricSamples WHERE MetricName LIKE 'sample_http%')     AS HttpRows,
-  (SELECT COUNT(*) FROM dbo.MetricSamples WHERE MetricName LIKE 'sample_db%')       AS DbRows,
-  (SELECT COUNT(*) FROM dbo.MetricSamples WHERE MetricName LIKE 'sample_business%') AS BusinessRows,
-  (SELECT COUNT(*) FROM dbo.MetricSamples WHERE MetricName LIKE 'sample_otp%')      AS OtpRows,
-  (SELECT COUNT(*) FROM dbo.MetricSamples
-    WHERE MetricName NOT LIKE 'sample_http%' AND MetricName NOT LIKE 'sample_db%'
-      AND MetricName NOT LIKE 'sample_business%' AND MetricName NOT LIKE 'sample_otp%') AS OtherRows;
+/* ---- 17) Which metric names actually fill the table ------------------------
+   Prefix-agnostic on purpose: it answers "what is taking the space" for any
+   application, without anyone having to know the metric names beforehand. */
+SELECT TOP (25)
+  MetricName,
+  COUNT(*)                AS Rows,
+  MIN(CollectedAtUtc)     AS Oldest,
+  MAX(CollectedAtUtc)     AS Newest,
+  COUNT(DISTINCT Labels)  AS LabelCombinations
+FROM dbo.MetricSamples
+GROUP BY MetricName
+ORDER BY COUNT(*) DESC;
 GO
 
 /* ---- 18) Transaction log space (may need permissions; error is fine) ------ */
@@ -258,5 +261,5 @@ GO
 
    -- C) Reclaim the file space (may be disabled on the free host; it defrags
    --    the file — acceptable here because the data is disposable):
-   -- DBCC SHRINKFILE (N'monitoring', 512);   -- use the real data file name from query 2
+   -- DBCC SHRINKFILE (N'<data file name from query 2>', 512);
    ============================================================================ */
