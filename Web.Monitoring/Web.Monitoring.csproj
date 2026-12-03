@@ -23,11 +23,9 @@
              project makes the test project unable to reference it (a portable project cannot
              reference a runtime-specific one) and makes the build OS-specific for no benefit.
              It belongs to the publish command instead, which is the one thing that differs
-             between hosts:
+             between hosts: publish with runtime win-x64 and self-contained false.
 
-                 dotnet publish -c Release -r win-x64 --self-contained false
-
-             `build.ps1 -Publish` and `build.sh --publish` do exactly that, and so does CI. -->
+             `build.ps1 -Publish`, the equivalent flag in `build.sh`, and CI all do that. -->
         <SelfContained>false</SelfContained>
 
         <!-- English resources only: the monitor has no translated strings and copying the
