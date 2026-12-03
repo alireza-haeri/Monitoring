@@ -236,14 +236,27 @@ FROM sys.database_files;
 
 | فاز | محتوا | معیار پذیرش |
 |---|---|---|
-| **۰. بهداشت مخزن** | افزودن `TargetFramework=net8.0` به csproj؛ `.gitignore`؛ `git rm --cached grafana/.env`؛ اسکریپت `build.sh`/`build.ps1` | `dotnet build` روی ماشین صاحب پروژه سبز شود |
-| **۱. موتور ذخیره‌سازی v2** (تک‌پروژه، config از appsettings) | Capacity Engine + Retention Policy + Compaction v2 + جداول rollup + `/health` گسترش‌یافته + **پروژه تست** (policy engine، پارسر، chunking) | با داده synthetic: رشد پایدار زیر بودجه؛ compaction چندباره در روز؛ تست‌ها سبز |
+| **۰. بهداشت مخزن** ✅ | افزودن `TargetFramework=net8.0` به csproj؛ `.gitignore`؛ `git rm --cached grafana/.env`؛ اسکریپت `build.sh`/`build.ps1` | `dotnet build` روی ماشین صاحب پروژه سبز شود — **هنوز سبز نشده: در این محیط `dotnet` نصب نیست؛ باید روی ماشین شما اجرا شود** |
+| **۱. موتور ذخیره‌سازی v2** (تک‌پروژه، config از appsettings) ✅ | Capacity Engine + Retention Policy + Compaction v2 + جداول rollup + `/health` گسترش‌یافته + **پروژه تست** (policy engine، پارسر، chunking) | با داده synthetic: رشد پایدار زیر بودجه؛ compaction چندباره در روز؛ تست‌ها سبز — **کد و ۷۳ تست نوشته و commit شد؛ کامپایل و اجرای تست‌ها منتظر `dotnet` روی ماشین شماست** |
 | **۲. Config DB + چندپروژه** | جداول config، Registry، hot-reload، seed از appsettings، ایزولاسیون | دو پروژه نمونه با DBهای جدا هم‌زمان؛ تغییر فاصله بدون restart اعمال شود |
 | **۳. پنل ادمین** | login+rate-limit، CRUD کامل، ظرفیت، Compact now | از مرورگر: افزودن target جدید و دیدن داده‌اش در `/health` ظرف < ۱ دقیقه |
-| **۴. سخت‌سازی** | watchdog/backoff/global handlers، تست بار، مستندات | kill/random-failure injection: host nunca می‌میرد؛ بازیابی خودکار |
+| **۴. سخت‌سازی** | watchdog/backoff/global handlers، تست بار، مستندات | kill/random-failure injection: host هرگز نمی‌میرد؛ بازیابی خودکار |
 | **۵. Grafana** (موکول به شما — بعد از بقیه) | پنل‌های rollup-aware، حذف وابستگی به IsCompacted، تولید با اسکریپت + verifier | داشبورد قدیمی + جدید هم‌زمان کار کنند |
 
 **ترتیب تحویل:** فاز ۰+۱ با هم (هسته‌ی مشکل فعلی)، بعد ۲، بعد ۳، بعد ۴. فاز ۵ هر وقت شما گفتید.
+
+### وضعیت فعلی (به‌روزرسانی ۱۴۰۴/۰۹/۱۲)
+
+- **فاز ۰ و ۱ کدگذاری، commit و push شدند** روی شاخه‌ی `arena/6d6976ca-monitoring` (commit `1812696`).
+- **اما هیچ‌چیز کامپایل نشده**: در این محیط `dotnet` نصب نیست. تنها بررسی موجود، `tools/check-delimiters.py` است که توازن `{}`/`()`/`[]` را در ۵۲ فایل بررسی می‌کند. **یعنی: کد نوشته شده، ولی «build سبز» هنوز ثابت نشده.**
+- اولین کاری که باید روی ماشین شما انجام شود:
+  ```
+  .\build.ps1
+  ```
+  (یا `dotnet test Web.Monitoring.Tests/Web.Monitoring.Tests.csproj`). اگر کامپایل خطا داد، فقط خط‌ها را برایم بفرستید.
+- `grafana/.env` از git خارج شد (فایل روی دیسک مانده)؛ `.gitignore` اضافه شد.
+- دو جدول خام (`MetricSamples`، `HealthChecks`) **دست‌نخورده**؛ جداول rollup و ژورنال فقط در صورت نبودن ساخته می‌شوند.
+- `Storage:DeduplicatePayloads` عمداً **خاموش** است تا ۸۲ پنل داشبورد نشکند (برخلاف پیشنهاد اولیه‌ی بخش ۱۱).
 
 ---
 
