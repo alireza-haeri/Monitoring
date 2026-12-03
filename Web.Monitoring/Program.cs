@@ -33,6 +33,11 @@ builder.Services.AddSingleton(sp => new CompactionPlanner(
     sp.GetRequiredService<RetentionPolicyEngine>(),
     sp.GetRequiredService<IOptions<StorageOptions>>().Value));
 
+// Probe 1 asks whether this host is listening at all. It writes nothing to the database - the
+// endpoint it calls already reports every other probe to anyone who asks - so it is the one
+// probe that keeps working when the database is full, and the one that says so.
+builder.Services.AddHostedService<SelfHealthProbeService>();
+
 builder.Services.AddHostedService<ApiMetricsCollectorService>();
 builder.Services.AddHostedService<CapacityEngine>();
 builder.Services.AddHostedService<CompactionEngine>();
@@ -59,21 +64,6 @@ foreach (var target in healthTargets)
 // is the second net, so a broken probe can never take the host down with it.
 builder.Services.Configure<HostOptions>(options =>
     options.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.Ignore);
-
-var storageOptions = builder.Configuration.GetSection(StorageOptions.SectionName).Get<StorageOptions>() ?? new StorageOptions();
-var selfHealthOptions = builder.Configuration.GetSection(MonitoringOptions.SectionName).Get<MonitoringOptions>()?.SelfHealth ?? new ProbeOptions();
-
-// The self-health probe writes rows into dbo.HealthChecks like any other target, so the space
-// rules that protect the database have to apply to it too: on a full database it stops writing
-// instead of being the thing that finishes it off.
-builder.Services.AddSingleton(sp => new SelfHealthProbeService(
-    sp.GetRequiredService<MonitoringState>(),
-    sp.GetRequiredService<ProbeHttpClient>(),
-    sp.GetRequiredService<MonitoringRepository>(),
-    sp.GetRequiredService<ILogger<SelfHealthProbeService>>(),
-    selfHealthOptions));
-
-var app = builder.Build();
 
 var app = builder.Build();
 
