@@ -49,7 +49,7 @@ public class CompactionPlannerTests
         // third, the catch-all stands alone, and health is its own table.
         Assert.Equal(5, plan.Jobs.Count);
         Assert.Equal(4, plan.Jobs.Count(job => !job.IsHealth));
-        Assert.Single(plan.Jobs.Where(job => job.IsHealth));
+        Assert.Single(plan.Jobs, job => job.IsHealth);
         Assert.True(plan.HasWork);
         Assert.Equal(CapacityLevel.Normal, plan.CapacityLevel);
         Assert.Equal(Now, plan.PlannedAtUtc);
@@ -136,7 +136,7 @@ public class CompactionPlannerTests
         // are collapsed before the pass runs: running one DELETE twice would count the same rows
         // as deleted twice and make the journal lie about how much space was freed.
         Assert.Equal(17, plan.Purges.Count(purge => !purge.IsHealth));
-        Assert.Single(plan.Purges.Where(purge => purge.IsHealth));
+        Assert.Single(plan.Purges, purge => purge.IsHealth);
 
         var daily = plan.Purges.First(purge => purge.BucketMinutes == 1440);
         Assert.Equal(365, daily.RetentionDays);
@@ -187,7 +187,7 @@ public class CompactionPlannerTests
         };
 
         var plan = Planner(options).Build(Now, CapacityLevel.Normal);
-        var job = Assert.Single(plan.Jobs.Where(candidate => !candidate.IsHealth));
+        var job = Assert.Single(plan.Jobs, candidate => !candidate.IsHealth);
 
         Assert.Equal("fallback [60]", job.Name);
 
@@ -312,7 +312,11 @@ public class MetricNameFilterTests
             },
             out var parameters);
 
-        Assert.Equal("(MetricName LIKE @n0) OR (MetricName LIKE @n1 AND MetricName NOT LIKE @n2)", sql);
+        // The whole predicate is grouped, because it is spliced into a WHERE that already has
+        // an AND in it: "a AND b OR c" would not mean what the job thinks it means.
+        Assert.Equal(
+            "((MetricName LIKE @n0) OR (MetricName LIKE @n1 AND MetricName NOT LIKE @n2))",
+            sql);
         Assert.Equal(new[] { "a_%", "b_%", "a_%" }, parameters);
     }
 

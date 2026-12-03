@@ -54,7 +54,12 @@ public static class MetricNameFilter
         }
 
         parameters = values;
-        return "(" + string.Join(" OR ", fragments) + ")";
+
+        // One owner is already grouped by its own fragment, so wrapping it again would only
+        // add parentheses. Two or more must be wrapped: the statement this lands in reads
+        // "WHERE <time range> AND <filter>", and an OR that binds looser than that AND would
+        // hand the job rows outside its time range.
+        return fragments.Count == 1 ? fragments[0] : "(" + string.Join(" OR ", fragments) + ")";
     }
 
     private static string Placeholder(List<string> values, string likeOperand)
