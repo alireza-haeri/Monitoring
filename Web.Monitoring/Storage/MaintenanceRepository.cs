@@ -567,9 +567,11 @@ public sealed class MaintenanceRepository
 
         command.Parameters.Add(Date2Parameter("@Cutoff", cutoffUtc));
 
-        if (!string.IsNullOrEmpty(nameFilterSql))
+        // The caller bound the job's name filter already, so the operands arrive as parameters
+        // rather than as the pattern strings AddFilterParameters starts from.
+        foreach (var parameter in filterParameters)
         {
-            AddFilterParameters(command.Parameters, filterParameters);
+            command.Parameters.Add(parameter);
         }
 
         var result = await command.ExecuteScalarAsync(cancellationToken);

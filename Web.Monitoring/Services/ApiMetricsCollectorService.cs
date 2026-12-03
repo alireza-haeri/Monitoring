@@ -42,12 +42,13 @@ public sealed class ApiMetricsCollectorService : MonitoredBackgroundService
         // its storage section, and the capacity log says why.
         if (_storageState.MetricWritesPaused)
         {
-            var message = "metric writes are paused by the capacity policy, so the scrape was skipped.";
+            const string paused = "metric writes are paused by the capacity policy, so the scrape was skipped.";
+
             Logger.LogWarning(
                 "Skipping the {Url} scrape: {Message} The database is at {Percent:0.#}% of its ceiling.",
-                Options.Url, message, _storageState.Capacity?.UsedPercentOfMax ?? 0);
+                Options.Url, paused, _storageState.Capacity?.UsedPercentOfMax ?? 0);
 
-            return new ProbeOutcome(200, message);
+            return new ProbeOutcome(200, paused);
         }
 
         // The moment the run started, exactly as the health probe stamps its rows.

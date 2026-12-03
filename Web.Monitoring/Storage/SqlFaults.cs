@@ -34,7 +34,7 @@ public static class SqlFaults
             return false;
         }
 
-        foreach (var error in exception.Errors)
+        foreach (SqlError error in exception.Errors)
         {
             if (IsSpaceError(error.Number, error.Message))
             {
@@ -87,7 +87,7 @@ public static class SqlFaults
 
         var parts = new List<string>();
 
-        foreach (var error in exception.Errors)
+        foreach (SqlError error in exception.Errors)
         {
             parts.Add($"[{error.Number}] {error.Message}");
         }
@@ -107,7 +107,7 @@ public static class SqlFaults
             return false;
         }
 
-        foreach (var error in exception.Errors)
+        foreach (SqlError error in exception.Errors)
         {
             // 233, 10053-10054, 10060, -2: network and instance-level trouble.
             // 1205: deadlock. 1222: lock timeout. 1101/1105/9002 are *not* transient - they
