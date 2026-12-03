@@ -29,7 +29,7 @@ public sealed record StorageSnapshot(
     StorageErrorSnapshot? LastError);
 
 /// <summary>One maintenance pass, as reported on <c>/health</c> and stored in <c>dbo.MaintenanceRuns</c>.</summary>
-/// <param name="Trigger">What asked for it: schedule, event, capacity, write-fault or manual.</param>
+/// <param name="Trigger">What asked for it: <c>schedule</c>, <c>event</c>, <c>capacity</c>, <c>write-fault</c>, <c>manual</c> or <c>startup</c> (see <see cref="Storage.CompactionTrigger"/>).</param>
 /// <param name="Status">completed, partial (it ran out of its span budget) or failed.</param>
 /// <param name="StartedAtUtc">When the pass began.</param>
 /// <param name="FinishedAtUtc">When it ended; null while it is running or when it never started.</param>

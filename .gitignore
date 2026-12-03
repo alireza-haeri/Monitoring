@@ -1,8 +1,7 @@
 # ---------------------------------------------------------------------------
-# Build output. Note: files that were already committed under bin/ and obj/ stay
-# tracked until they are removed from the index on purpose
-# (git rm -r --cached Web.Monitoring/bin Web.Monitoring/obj) - this file only
-# stops *new* build output from being added.
+# Build output. Nothing under bin/ or obj/ is tracked any more - they were taken
+# out of the index on the arena/6d6976ca-monitoring branch - so this only has to
+# keep new build output out.
 # ---------------------------------------------------------------------------
 bin/
 obj/
