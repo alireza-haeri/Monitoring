@@ -11,6 +11,9 @@
         .\build.ps1 -Publish     Release + the win-x64 publish folder used for deployment
         .\build.ps1 -SkipTests   build only
 
+    The runtime identifier is passed to `dotnet publish` here rather than pinned in the
+    project file, so the same source also builds and tests on Linux and macOS.
+
     Nothing here deploys anything: it only produces the output, so the script is safe to
     run on a machine that has no access to the monitoring database.
 #>
@@ -62,8 +65,10 @@ if (-not $SkipTests) {
 }
 
 if ($Publish) {
+    # The runtime identifier lives here rather than in the project file, so the same source
+    # builds, tests and publishes on any OS and only this one line says where it is going.
     Write-Host '==> publishing (Release, win-x64, framework-dependent)' -ForegroundColor Cyan
-    dotnet publish $app -c Release --nologo
+    dotnet publish $app -c Release -r win-x64 --self-contained false --nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE." }
     Write-Host '==> publish output: Web.Monitoring\bin\Release\net8.0\win-x64\publish' -ForegroundColor Green
 }

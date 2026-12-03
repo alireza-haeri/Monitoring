@@ -19,13 +19,20 @@
         <Nullable>enable</Nullable>
         <ImplicitUsings>enable</ImplicitUsings>
 
-        <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+        <!-- The target platform is *not* pinned here. Baking RuntimeIdentifier into the
+             project makes the test project unable to reference it (a portable project cannot
+             reference a runtime-specific one) and makes the build OS-specific for no benefit.
+             It belongs to the publish command instead, which is the one thing that differs
+             between hosts:
 
-          <!-- حالت وابسته به فریم‌ورک: Runtime همراه خروجی کپی نشود -->
-          <SelfContained>false</SelfContained>
+                 dotnet publish -c Release -r win-x64 --self-contained false
 
-          <!-- فقط منابع زبان انگلیسی نگه داشته شود -->
-          <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+             `build.ps1 -Publish` and `build.sh --publish` do exactly that, and so does CI. -->
+        <SelfContained>false</SelfContained>
+
+        <!-- English resources only: the monitor has no translated strings and copying the
+             satellite assemblies of a dependency into the publish folder is dead weight. -->
+        <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
 
     </PropertyGroup>
 

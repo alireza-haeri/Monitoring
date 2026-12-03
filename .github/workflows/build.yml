@@ -1,0 +1,77 @@
+name: build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+# A pushed commit cancels the run of the commit it replaces: a branch being worked on does
+# not need forty queued runs to say the same thing forty times.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build-and-test:
+    name: build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # The monitor is deployed on Windows, but every line of it is portable and the
+        # retention arithmetic is the part worth checking on a second runtime.
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Install the .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Show the SDK
+        run: dotnet --info
+
+      # A nicety, not the real check: it catches an unbalanced hand edit before the
+      # compiler has to. Skipped where no Python is installed.
+      - name: Check that delimiters balance
+        continue-on-error: true
+        shell: bash
+        run: |
+          if command -v python3 >/dev/null 2>&1; then python3 tools/check-delimiters.py;
+          elif command -v python >/dev/null 2>&1; then python tools/check-delimiters.py;
+          else echo "no python on this runner, skipping"; fi
+
+      - name: Restore
+        run: dotnet restore Web.Monitoring.Tests/Web.Monitoring.Tests.csproj
+
+      - name: Build
+        run: dotnet build Web.Monitoring.Tests/Web.Monitoring.Tests.csproj -c Release --no-restore
+
+      - name: Test
+        run: dotnet test Web.Monitoring.Tests/Web.Monitoring.Tests.csproj -c Release --no-build --logger "trx;LogFileName=results.trx" --results-directory TestResults
+
+      # Framework-dependent, win-x64: this is the folder that gets copied onto the host.
+      # Published in CI so a broken publish is caught here rather than on the server.
+      - name: Publish the deployment output
+        run: dotnet publish Web.Monitoring/Web.Monitoring.csproj -c Release -r win-x64 --self-contained false --nologo
+
+      - name: Upload the test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: TestResults/**/*.trx
+          if-no-files-found: ignore
+          retention-days: 14
