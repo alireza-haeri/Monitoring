@@ -1,0 +1,44 @@
+namespace Web.Monitoring.Configuration;
+
+/// <summary>
+/// Everything this host reads from configuration. One section, because the whole
+/// application is one SQL target and a handful of probes.
+/// </summary>
+public sealed class MonitoringOptions
+{
+    public const string SectionName = "Monitoring";
+
+    /// <summary>
+    /// SQL Server database the probes write to. The tracked value is a local
+    /// development default; the real one belongs in an environment variable
+    /// (<c>Monitoring__ConnectionString</c>) because it usually carries a password.
+    /// </summary>
+    public string ConnectionString { get; set; } = string.Empty;
+
+    /// <summary>How long a single request may take before it counts as a failed run.</summary>
+    public int HttpTimeoutSeconds { get; set; } = 15;
+
+    /// <summary>
+    /// Consecutive failed runs of an enabled probe before <c>/health</c> answers
+    /// Unhealthy (503) instead of Degraded (200).
+    /// </summary>
+    public int UnhealthyAfterConsecutiveFailures { get; set; } = 3;
+
+    /// <summary>Calls this host's own <c>/health</c>. Nothing is written to the database.</summary>
+    public ProbeOptions SelfHealth { get; set; } = new();
+
+    /// <summary>
+    /// One entry per site whose own <c>/health</c> is read, each stored in
+    /// <c>dbo.HealthChecks</c> under its <see cref="ProbeOptions.Target"/>. The list is what
+    /// the runner turns into one probe per site at startup: adding a fourth site is an entry
+    /// here, not a class in this project.
+    /// </summary>
+    public List<ProbeOptions> HealthTargets { get; set; } = new();
+
+    /// <summary>Scrapes Web.Api's <c>/metrics</c> and stores one row per sample.</summary>
+    public ProbeOptions ApiMetrics { get; set; } = new();
+
+    public TimeSpan HttpTimeout => TimeSpan.FromSeconds(Math.Clamp(HttpTimeoutSeconds, 1, 300));
+
+    public int FailureThreshold => Math.Max(1, UnhealthyAfterConsecutiveFailures);
+}

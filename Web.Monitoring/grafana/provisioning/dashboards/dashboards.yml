@@ -1,0 +1,19 @@
+# Loads every dashboard JSON in ../dashboards into the "WageCore" folder.
+#
+# allowUiUpdates is true, so a change made in the Grafana UI is kept until the file
+# on disk changes again. Set it to false if the files should be the only source of
+# truth and the UI should stay read-only for dashboards.
+apiVersion: 1
+
+providers:
+  - name: WageCore
+    orgId: 1
+    folder: WageCore
+    folderUid: wagecore
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

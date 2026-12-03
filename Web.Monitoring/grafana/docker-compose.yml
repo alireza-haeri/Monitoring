@@ -1,0 +1,48 @@
+# Grafana for the tables Web.Monitoring writes.
+#
+#   cd src/Web.Monitoring/grafana
+#   cp .env.example .env      # then fill in the SQL Server password
+#   docker compose up -d
+#   open http://localhost:3000
+#
+# The data source and the dashboard are provisioned from ./provisioning and
+# ./dashboards, so there is nothing to click: the dashboard shows up under the
+# "WageCore" folder, already wired to the "WageCore monitoring (MSSQL)" data source.
+#
+# SQL Server has to be reachable from inside this container. When it runs from the
+# other compose file in this repository (Solution Items/docker-compose.yml) it also
+# publishes port 1433 on the host, and the default below reaches it:
+#   * Docker Desktop (Windows/macOS): host.docker.internal resolves as is
+#   * Docker on Linux: the extra_hosts entry maps the same name to the gateway
+# If Grafana instead shares a docker network with the SQL Server container, point
+# MSSQL_HOST at that container and its port (for example wagecore-sql:1433).
+
+services:
+  grafana:
+    image: grafana/grafana-oss:latest   # pin a version in a copy you intend to keep
+    container_name: wagecore-grafana
+    restart: unless-stopped
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      # Read by the provisioning files mounted below.
+      MSSQL_HOST: ${MSSQL_HOST:-host.docker.internal}
+      MSSQL_PORT: ${MSSQL_PORT:-1433}
+      MSSQL_USER: ${MSSQL_USER:-sa}
+      MSSQL_PASSWORD: ${MSSQL_PASSWORD:?set MSSQL_PASSWORD in .env}
+      MSSQL_DATABASE: ${MSSQL_DATABASE:-WageCoreMonitoring}
+      MSSQL_ENCRYPT: ${MSSQL_ENCRYPT:-disable}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - ./dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+
+volumes:
+  grafana_data:

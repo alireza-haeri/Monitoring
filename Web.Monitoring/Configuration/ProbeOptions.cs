@@ -1,0 +1,49 @@
+namespace Web.Monitoring.Configuration;
+
+/// <summary>One probe: what to call, how often, and when to make the first call.</summary>
+public sealed class ProbeOptions
+{
+    /// <summary>Switches the probe off without deleting the rest of its configuration.</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>
+    /// Absolute url the probe calls. A random query string is appended at call time,
+    /// so no cache between here and the target can answer with a stored copy.
+    /// </summary>
+    public string? Url { get; set; }
+
+    /// <summary>
+    /// Label stored on the health rows this probe writes, so several targets can share one
+    /// database. Required by a <c>Monitoring:HealthTargets</c> entry and ignored by the
+    /// probes that do not write health rows; an entry without it is skipped at startup,
+    /// because rows that carry no name could not be told apart afterwards.
+    /// </summary>
+    public string? Target { get; set; }
+
+    /// <summary>
+    /// Sent as the <c>X-Metrics-Token</c> header on every call this probe makes. Web.Api's
+    /// <c>/metrics</c> answers 401 without it when a token is configured there
+    /// (<c>Metrics__Token</c>); a <c>/health</c> endpoint never asks for one.
+    /// </summary>
+    public string? Token { get; set; }
+
+    public int IntervalSeconds { get; set; } = 60;
+
+    /// <summary>
+    /// How long this probe waits before its first run. Giving the probes different values is
+    /// what keeps two of them from calling the same host at the same moment: health targets
+    /// in a deployment usually live on one IIS server, so their delays (and the metrics
+    /// probe's) must not line up.
+    /// </summary>
+    public int InitialDelaySeconds { get; set; }
+
+    /// <summary>
+    /// Never below five seconds. Web.Api allows 120 requests per minute per IP, and a
+    /// probe that ignores that budget gets answered with 429 instead of data.
+    /// </summary>
+    public TimeSpan Interval => TimeSpan.FromSeconds(Math.Max(5, IntervalSeconds));
+
+    public TimeSpan InitialDelay => TimeSpan.FromSeconds(Math.Max(0, InitialDelaySeconds));
+
+    public bool HasUrl => !string.IsNullOrWhiteSpace(Url);
+}

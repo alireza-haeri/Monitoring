@@ -1,0 +1,31 @@
+# Grafana data source provisioning: the SQL Server database Web.Monitoring writes to.
+#
+# The uid is fixed on purpose. The dashboard refers to `wagecore-mssql`, so
+# provisioning the data source and the dashboard together needs no manual wiring -
+# import the dashboard without this file and every panel loses its data source.
+#
+# The ${...} values come from the environment set in docker-compose.yml, which reads
+# them from .env.
+apiVersion: 1
+
+deleteDatasources:
+  - name: WageCore monitoring (MSSQL)
+    orgId: 1
+
+datasources:
+  - name: WageCore monitoring (MSSQL)
+    type: mssql
+    uid: wagecore-mssql
+    access: proxy
+    url: ${MSSQL_HOST}:${MSSQL_PORT}
+    user: ${MSSQL_USER}
+    isDefault: false
+    editable: true
+    jsonData:
+      database: ${MSSQL_DATABASE}
+      # disable | false | true. The development SQL Server in this repository presents no
+      # certificate worth validating, so encryption is off by default; use "true" for a
+      # host with a real certificate, and revisit this first if a connection test fails.
+      encrypt: "${MSSQL_ENCRYPT}"
+    secureJsonData:
+      password: ${MSSQL_PASSWORD}
