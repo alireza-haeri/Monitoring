@@ -237,7 +237,7 @@ FROM sys.database_files;
 | فاز | محتوا | معیار پذیرش |
 |---|---|---|
 | **۰. بهداشت مخزن** ✅ | افزودن `TargetFramework=net8.0` به csproj؛ `.gitignore`؛ `git rm --cached grafana/.env`؛ اسکریپت `build.sh`/`build.ps1` | `dotnet build` روی ماشین صاحب پروژه سبز شود — **هنوز سبز نشده: در این محیط `dotnet` نصب نیست؛ باید روی ماشین شما اجرا شود** |
-| **۱. موتور ذخیره‌سازی v2** (تک‌پروژه، config از appsettings) ✅ | Capacity Engine + Retention Policy + Compaction v2 + جداول rollup + `/health` گسترش‌یافته + **پروژه تست** (policy engine، پارسر، chunking) | با داده synthetic: رشد پایدار زیر بودجه؛ compaction چندباره در روز؛ تست‌ها سبز — **کد و ۷۳ تست نوشته و commit شد؛ کامپایل و اجرای تست‌ها منتظر `dotnet` روی ماشین شماست** |
+| **۱. موتور ذخیره‌سازی v2** (تک‌پروژه، config از appsettings) ✅ | Capacity Engine + Retention Policy + Compaction v2 + جداول rollup + `/health` گسترش‌یافته + **پروژه تست** (policy engine، پارسر، chunking) | با داده synthetic: رشد پایدار زیر بودجه؛ compaction چندباره در روز؛ تست‌ها سبز — **کامپایل و ۱۲۱ تست در CI سبز شد (ubuntu و windows)** |
 | **۲. Config DB + چندپروژه** | جداول config، Registry، hot-reload، seed از appsettings، ایزولاسیون | دو پروژه نمونه با DBهای جدا هم‌زمان؛ تغییر فاصله بدون restart اعمال شود |
 | **۳. پنل ادمین** | login+rate-limit، CRUD کامل، ظرفیت، Compact now | از مرورگر: افزودن target جدید و دیدن داده‌اش در `/health` ظرف < ۱ دقیقه |
 | **۴. سخت‌سازی** | watchdog/backoff/global handlers، تست بار، مستندات | kill/random-failure injection: host هرگز نمی‌میرد؛ بازیابی خودکار |
@@ -249,7 +249,7 @@ FROM sys.database_files;
 
 **فاز ۰ و ۱ تمام و *تأییدشده* هستند.** برخلاف دفعه‌ی قبل، این بار کامپایل و تست واقعاً انجام شد — از طریق GitHub Actions، چون در این محیط `dotnet` نصب نیست:
 
-- هر push روی `.github/workflows/build.yml` را اجرا می‌کند: restore، build، **۷۳ تست** و publish روی **ubuntu و windows**.
+- هر push روی `.github/workflows/build.yml` را اجرا می‌کند: restore، build، **۱۲۱ مورد تست** و publish روی **ubuntu و windows**.
 - آخرین وضعیت: **هر دو سبز**. یعنی پروژه کامپایل می‌شود، همه‌ی تست‌ها پاس می‌شوند و خروجی publish ساخته می‌شود.
 - لاگِ runner از اینجا قابل خواندن نیست (از هاست blob سرو می‌شود)، برای همین `tools/ci-diagnostics.sh` خطاهای کامپایل و تست را به **annotation** تبدیل می‌کند که از طریق API خوانده می‌شود. با همین، هفت خطای کامپایل و شش انتظارِ غلطِ تست پیدا و اصلاح شد.
 
