@@ -267,7 +267,7 @@ FROM sys.database_files;
 
 - `grafana/.env` با رمز واقعی SQL Server **از کل تاریخچه‌ی این شاخه حذف شد** (`git filter-repo`)، به‌همراه `docs/` و هر اثری از پروژه‌های دیگر.
 - `.gitignore`: `appsettings.*.json` (فقط `appsettings.json` ردیابی می‌شود)، `secrets.json`، `Properties/PublishProfiles/`، `*.pfx`.
-- الگوهای retention حالا prefix-agnostic هستند (`*_business_*`)، یعنی هم با.metricهای شما کار می‌کنند هم هیچ نامی از پروژه‌های دیگر باقی نمی‌گذارند.
+- الگوهای retention حالا prefix-agnostic هستند (`*_business_*`)، یعنی هم با متریک‌های شما کار می‌کنند هم هیچ نامی از پروژه‌های دیگر باقی نمی‌گذارند.
 - `Web.Monitoring/grafana/` و `Web.Monitoring/docs/` از گیت خارج شدند ولی **روی دیسک مانده‌اند** (ignore شده‌اند).
 
 > ⚠️ **یک کار که فقط شما می‌توانید انجام دهید:** این مخزن **عمومی** است و رمز `sa` در `grafana/.env` (و در `appsettings.json` داخل `bin/` روی شاخه‌ی `deployed-snapshot`) **همین حالا هم عمومی است**. حذف از تاریخچه آن را برنمی‌گرداند — **همین امروز آن رمز را عوض کنید**. تاریخچه‌ی `main` و `deployed-snapshot` هنوز آلوده است و من اجازه‌ی push به آن شاخه‌ها را ندارم.
