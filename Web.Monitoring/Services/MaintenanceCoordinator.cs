@@ -23,6 +23,16 @@ public sealed class MaintenanceCoordinator
     public void RequestCapacityCheck() => TryRelease(_capacityWake);
 
     /// <summary>
+    /// Asks for a pass right now, on behalf of whoever asked - an operator pressing a button, or
+    /// the start-up path. Named separately from <see cref="RequestCompaction"/> so the trigger
+    /// recorded in the journal says who asked rather than just "something did".
+    /// </summary>
+    public void RequestManualCompaction() => RequestCompaction(CompactionTrigger.Manual);
+
+    /// <summary>Asks for the pass that runs once at start-up, which is not held back by the minimum interval.</summary>
+    public void RequestStartupCompaction() => RequestCompaction(CompactionTrigger.Startup);
+
+    /// <summary>
     /// Rings the compaction loop and records what asked for it. A request that arrives while
     /// one is already waiting is merged into it rather than queued, so a database that stays
     /// above the threshold gets one pass, not one per second.

@@ -93,7 +93,10 @@ public sealed class CompactionEngine : BackgroundService
             return;
         }
 
-        _coordinator.RequestCompaction(CompactionTrigger.Startup);
+        // Requested through the coordinator rather than run inline: the host stays free to answer
+        // /health while the first measurement and the first pass are still going, and the pass
+        // itself is what creates the schema it needs, so nothing else has to do it first.
+        _coordinator.RequestStartupCompaction();
 
         while (!stoppingToken.IsCancellationRequested)
         {

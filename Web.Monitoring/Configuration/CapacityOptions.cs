@@ -17,7 +17,10 @@ public sealed class CapacityOptions
     /// <summary>Switches the whole engine off: no polling, no ladder, no automatic tightening.</summary>
     public bool Enabled { get; set; } = true;
 
-    /// <summary>How often the database is measured. The query is two catalog views, so it is cheap.</summary>
+    /// <summary>
+    /// How often the database is measured, in minutes. The query reads two catalog views, so it
+    /// is cheap enough to run every few minutes without being worth thinking about.
+    /// </summary>
     public int PollMinutes { get; set; } = 5;
 
     /// <summary>
@@ -47,8 +50,21 @@ public sealed class CapacityOptions
     public int EmergencyPercent { get; set; } = 97;
 
     /// <summary>How many emergency batches one cycle runs before it yields and measures again.</summary>
+    /// <summary>
+    /// How many emergency batches one cycle may run before it yields, measures again and
+    /// decides whether to carry on. Bounded so a runaway purge cannot hold the database in a
+    /// single long transaction-shaped loop: each batch commits, then the engine looks at the
+    /// measurement before committing to more.
+    /// </summary>
+    /// <summary>
+    /// How many emergency batches one cycle may run before it yields, measures again and decides
+    /// whether to carry on. Bounded so a runaway purge cannot turn into one endless loop: every
+    /// batch commits on its own, and the engine looks at the new measurement before committing
+    /// to more of them.
+    /// </summary>
     public int EmergencyMaxBatchesPerCycle { get; set; } = 200;
 
+    /// <summary>The polling interval, never shorter than a minute or longer than a day.</summary>
     public TimeSpan PollInterval => TimeSpan.FromMinutes(Math.Clamp(PollMinutes, 1, 1440));
 
     /// <summary>
@@ -61,7 +77,9 @@ public sealed class CapacityOptions
 
     /// <summary>
     /// The four thresholds, ordered and clamped, so a hand-edited configuration cannot
-    /// produce a ladder that climbs before it descends.
+    /// produce a ladder that climbs before it descends. Values outside 1-100 are pulled back
+    /// into range and duplicates collapse onto each other, which leaves the ladder with fewer
+    /// rungs to climb rather than with two rungs at the same height.
     /// </summary>
     public (int CompactEarly, int Trim, int HealthOnly, int Emergency) OrderedThresholds
     {
@@ -81,5 +99,7 @@ public sealed class CapacityOptions
         }
     }
 
-    public int EffectiveEmergencyMaxBatchesPerCycle => Math.Clamp(EmergencyMaxBatchesPerCycle, 1, 100_000);
+    /// <summary>How many batches one emergency cycle may run, however the configuration is typed.</summary>
+    /// <summary>How many batches one emergency cycle may run, however the configuration is typed.</summary>
+    public int EmergencyBatchBudget => Math.Clamp(EmergencyMaxBatchesPerCycle, 1, 100_000);
 }

@@ -237,7 +237,7 @@ public sealed class MaintenanceRepository
         var status = CompactionTrigger.Status.Completed;
         var messages = new List<string>();
         var batchRows = _storage.EffectiveEmergencyBatchRows;
-        var maxBatches = _capacity.EffectiveEmergencyMaxBatchesPerCycle;
+        var maxBatches = _capacity.EmergencyBatchBudget;
 
         try
         {

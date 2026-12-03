@@ -94,6 +94,8 @@ public static class CapacityLadder
     /// <summary>The rung of the ladder a fill percentage lands on.</summary>
     public static string EvaluateLevel(double usedPercentOfMax, CapacityOptions options)
     {
+        // Read through the ordered view: a configuration that typed the rungs out of order still
+        // describes a ladder that climbs, which is the only kind worth evaluating against.
         var (compactEarly, trim, healthOnly, emergency) = options.OrderedThresholds;
 
         if (usedPercentOfMax >= emergency)

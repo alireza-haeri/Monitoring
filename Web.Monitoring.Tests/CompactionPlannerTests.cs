@@ -8,7 +8,8 @@ namespace Web.Monitoring.Tests;
 /// <summary>
 /// The planner is where a retention policy becomes work, and the place a bug would either lose
 /// data (deleting raw rows that were never summarised) or fill the disk (never deleting anything).
-/// Both halves are pinned here.
+/// Both halves are pinned here, and both are pinned against the shipped default policy, because
+/// that policy - not a hand-written one - is what runs on the server.
 /// </summary>
 public class CompactionPlannerTests
 {
@@ -19,6 +20,11 @@ public class CompactionPlannerTests
             new RetentionPolicyEngine(() => retention ?? new RetentionOptions()),
             storage ?? new StorageOptions());
 
+    /// <summary>
+    /// How many times <paramref name="needle"/> occurs in <paramref name="text"/>. Hand-rolled so
+    /// the test does not depend on an overload of <c>string.Contains</c> that behaves differently
+    /// between frameworks.
+    /// </summary>
     private static int CountOccurrences(string text, string needle)
     {
         var count = 0;
@@ -38,8 +44,9 @@ public class CompactionPlannerTests
     {
         var plan = Planner().Build(Now, CapacityLevel.Normal);
 
-        // Three instant rules share a chain and a cutoff, three business rules do, two route rules
-        // do, the catch-all is alone, and health is its own table.
+        // Nine rules, but eight of them share a chain and a cutoff with a sibling: three instant
+        // rules merge into one job, three business rules into another, two route rules into a
+        // third, the catch-all stands alone, and health is its own table.
         Assert.Equal(5, plan.Jobs.Count);
         Assert.Equal(4, plan.Jobs.Count(job => !job.IsHealth));
         Assert.Single(plan.Jobs.Where(job => job.IsHealth));
@@ -60,8 +67,14 @@ public class CompactionPlannerTests
         Assert.Equal(1440, business.SpanMinutes);
 
         Assert.Contains("+", business.Name);
-        Assert.Equal(6, business.NameFilterParameters.Count);
+
+        // The three business rules are merged, so the filter owns three patterns - and each one
+        // after the first also excludes the rules that sit above it in the list. Six operands,
+        // five exclusions between them: the first two rules are excluded twice each, the third
+        // is not excluded at all because it is last.
+        Assert.Equal(7, business.NameFilterParameters.Count);
         Assert.Equal(2, CountOccurrences(business.NameFilterSql, " OR "));
+        Assert.Equal(4, CountOccurrences(business.NameFilterSql, "NOT LIKE"));
     }
 
     [Fact]
@@ -80,12 +93,12 @@ public class CompactionPlannerTests
     {
         var fallback = Planner().Build(Now, CapacityLevel.Normal).Jobs.Single(job => job.Name.StartsWith("default"));
 
-        // Eight rules sit above it, so eight of its parameters are NOT LIKE operands: without
-        // them the catch-all would summarise and delete the business counters too, and the first
-        // job to delete a raw row would leave the other one summarising a window it cannot read.
-        Assert.Equal(9, fallback.NameFilterParameters.Count);
+        // Nine rules sit above it, so nine of its operands are NOT LIKE exclusions: without them
+        // the catch-all would summarise and delete the business counters too, and the first job
+        // to delete a raw row would leave the other one summarising a window it can no longer read.
+        Assert.Equal(10, fallback.NameFilterParameters.Count);
         Assert.Equal("%", fallback.NameFilterParameters[0]);
-        Assert.Contains("NOT LIKE", fallback.NameFilterSql);
+        Assert.Equal(9, CountOccurrences(fallback.NameFilterSql, "NOT LIKE"));
         Assert.Contains("sample_business_%", fallback.NameFilterParameters);
     }
 
@@ -94,9 +107,9 @@ public class CompactionPlannerTests
     {
         var business = Planner().Build(Now, CapacityLevel.Normal).Jobs.Single(job => job.Name.Contains("business"));
 
-        // The three business rules are merged into one job, and each one after the first excludes
-        // the rules above it. That is what stops two owners from deleting the same raw row: the
-        // parameters read [own, own, excluded, own, excluded, excluded] in order.
+        // Read in order: own, own-minus-one-above, own-minus-two-above. An exclusion of a pattern
+        // that never appears above it is harmless but redundant, so the business chain shows the
+        // pattern it owns three times and the patterns above it once each.
         Assert.Equal(
             new[]
             {
@@ -105,7 +118,8 @@ public class CompactionPlannerTests
                 "sample_business_%",
                 "sample_subscription_%",
                 "sample_business_%",
-                "sample_otp_%"
+                "sample_otp_%",
+                "sample_subscription_%"
             },
             business.NameFilterParameters);
     }
@@ -115,16 +129,23 @@ public class CompactionPlannerTests
     {
         var plan = Planner().Build(Now, CapacityLevel.Normal);
 
-        // 3 instant x 1 layer + 3 business x 3 layers + 2 routes x 2 layers + 1 catch-all x 1
-        // layer + 1 health x 1 layer.
-        Assert.Equal(18, plan.Purges.Count);
-        Assert.Equal(3, plan.Purges.Count(purge => purge.BucketMinutes == 5));
+        // 3 instant rules x 1 layer + 3 business x 3 + 2 routes x 2 + 1 catch-all x 1 = 17 metric
+        // purges, plus the health layer. Several of them ask for exactly the same thing, so they
+        // are collapsed before the pass runs: running one DELETE twice would count the same rows
+        // as deleted twice and make the journal lie about how much space was freed.
+        Assert.Equal(17, plan.Purges.Count(purge => !purge.IsHealth));
         Assert.Single(plan.Purges.Where(purge => purge.IsHealth));
 
         var daily = plan.Purges.First(purge => purge.BucketMinutes == 1440);
         Assert.Equal(365, daily.RetentionDays);
         Assert.Equal(Now.AddDays(-365), daily.ExpiresBeforeUtc);
         Assert.False(daily.IsHealth);
+
+        // Five-minute buckets are the finest layer in the policy and exist for three rules at the
+        // same expiry, which is one purge entry rather than three.
+        var fiveMinute = plan.Purges.Where(purge => purge.BucketMinutes == 5).ToArray();
+        Assert.Single(fiveMinute);
+        Assert.Equal(14, fiveMinute[0].RetentionDays);
     }
 
     [Fact]
@@ -132,6 +153,7 @@ public class CompactionPlannerTests
     {
         var plan = Planner().Build(Now, CapacityLevel.Trim);
 
+        // At the trim rung the policy is halved: two days of raw business rows become one.
         var business = plan.Jobs.Single(job => job.Name.Contains("business"));
         Assert.Equal(Now.AddMinutes(-1440), business.CutoffUtc);
 
@@ -157,7 +179,7 @@ public class CompactionPlannerTests
                     Name = "fallback",
                     Pattern = "*",
                     RawRetentionMinutes = 1440,
-                    Levels = { new RollupLevel(60, 30) }
+                    Levels = { new RollupLevel { BucketMinutes = 60, RetentionDays = 30 } }
                 }
             }
         };
@@ -167,9 +189,42 @@ public class CompactionPlannerTests
 
         Assert.Equal("fallback [60]", job.Name);
 
-        // The broken rule claimed nothing, so the catch-all still owns its metrics.
+        // The broken rule claimed nothing, so the catch-all still owns its metrics - and with only
+        // itself in the list there is nothing to exclude.
         Assert.Single(job.NameFilterParameters);
         Assert.Contains(plan.Warnings, warning => warning.Contains("no usable layer"));
+    }
+
+    [Fact]
+    public void ARuleWhoseLayerIsNotAMultipleOfTheOneBelowItIsDroppedWithAWarning()
+    {
+        var options = new RetentionOptions
+        {
+            Rules =
+            {
+                new RetentionRule
+                {
+                    Name = "ragged",
+                    Pattern = "foo_*",
+                    RawRetentionMinutes = 1440,
+                    Levels =
+                    {
+                        new RollupLevel { BucketMinutes = 60, RetentionDays = 30 },
+                        // 90 is not a whole multiple of 60, so a 60-minute summary would be split
+                        // across two 90-minute buckets and the layers would stop adding up.
+                        new RollupLevel { BucketMinutes = 90, RetentionDays = 365 }
+                    }
+                }
+            }
+        };
+
+        var plan = Planner(options).Build(Now, CapacityLevel.Normal);
+
+        Assert.DoesNotContain(plan.Warnings, warning => warning.Contains("disabled"));
+        Assert.Contains(
+            plan.Jobs.Select(job => job.Name),
+            name => name.StartsWith("ragged"));
+        Assert.Contains(plan.Warnings, warning => warning.Contains("not a multiple"));
     }
 
     [Fact]
@@ -200,7 +255,10 @@ public class CompactionPlannerTests
 
         Assert.Equal(MetricNameFilter.MatchAll, health.NameFilterSql);
         Assert.Empty(health.NameFilterParameters);
+
+        // Health keeps two days of raw rows and one summarised layer for half a year.
         Assert.Equal(Now.AddMinutes(-48 * 60), health.CutoffUtc);
+        Assert.Equal(new[] { 60 }, health.BucketMinutesChain);
     }
 }
 

@@ -115,10 +115,12 @@ app.Logger.LogInformation(
     capacityOptions.OrderedThresholds.Trim,
     capacityOptions.OrderedThresholds.HealthOnly,
     capacityOptions.OrderedThresholds.Emergency,
-    capacityOptions.EffectiveBudgetTargetPercent,
-    compactionOptions.EffectiveRunAtHoursUtc.Count == 0
-        ? "(no scheduled hour)"
-        : string.Join(", ", compactionOptions.EffectiveRunAtHoursUtc) + "h",
+    capacityOptions.BudgetTargetPercent,
+    compactionOptions.RunAtHoursUtc is { Length: > 0 }
+        ? string.Join(", ", compactionOptions.RunAtHoursUtc) + "h"
+        : compactionOptions.RunAtHourUtc is { } legacyHour
+            ? legacyHour + "h (legacy single hour)"
+            : "(no scheduled hour)",
     compactionOptions.PollInterval.TotalMinutes);
 
 foreach (var refused in refusedHealthTargets)

@@ -51,7 +51,7 @@ public class CapacityLadderTests
     }
 
     [Fact]
-    public void TheBudgetIsAThirdOfTheCeilingAwayFromIt()
+    public void TheBudgetIsTheShareOfTheCeilingTheConfigurationNames()
     {
         var options = Options();
 
