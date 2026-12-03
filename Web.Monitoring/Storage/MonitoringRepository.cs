@@ -1,71 +1,57 @@
 namespace Web.Monitoring.Storage;
 
 /// <summary>
-/// The only place that talks to SQL Server: it creates the two tables once, then appends
-/// rows. Both tables are plain time series - a UTC timestamp, a name and a value - so
-/// pointing a Grafana MSSQL data source at the database is all the wiring it needs.
+/// The append path: the only place that writes new rows, and the one part of storage that has to
+/// stay simple enough to trust. It creates the two raw tables once and then bulk-copies them.
+/// <para>
+/// What happens when a write is <em>refused</em> lives here too, and it is the lesson the previous
+/// build did not learn. Its emergency cleanup keyed on one SQL Server error number; production
+/// refused writes with a different one, so the escape hatch never fired and the monitor spent weeks
+/// reporting the same failure every minute. Every write therefore goes through
+/// <see cref="SqlFaults"/>, and a refusal does three things at once: it is counted, it wakes the
+/// capacity engine, and it asks for a compaction pass immediately.
+/// </para>
 /// </summary>
 public sealed class MonitoringRepository
 {
-    /// <summary>
-    /// Written to run every time a probe opens the database until it succeeds once; every
-    /// statement is guarded, so running it twice is harmless. The schema is created by the
-    /// first probe rather than at startup so an unreachable database cannot stop the host.
-    /// </summary>
-    private const string SchemaSql = """
-        IF OBJECT_ID(N'dbo.MetricSamples', N'U') IS NULL
-        BEGIN
-            CREATE TABLE dbo.MetricSamples
-            (
-                Id             BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_MetricSamples PRIMARY KEY,
-                CollectedAtUtc DATETIME2(3)   NOT NULL,
-                MetricName     NVARCHAR(200)  NOT NULL,
-                MetricType     NVARCHAR(32)   NULL,
-                Labels         NVARCHAR(1000) NULL,
-                Value          FLOAT          NOT NULL
-            );
-
-            CREATE INDEX IX_MetricSamples_CollectedAtUtc ON dbo.MetricSamples (CollectedAtUtc);
-            CREATE INDEX IX_MetricSamples_MetricName ON dbo.MetricSamples (MetricName, CollectedAtUtc);
-        END
-
-        IF OBJECT_ID(N'dbo.HealthChecks', N'U') IS NULL
-        BEGIN
-            CREATE TABLE dbo.HealthChecks
-            (
-                Id             BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_HealthChecks PRIMARY KEY,
-                CheckedAtUtc   DATETIME2(3)   NOT NULL,
-                Target         NVARCHAR(100)  NOT NULL,
-                Status         NVARCHAR(32)   NOT NULL,
-                HttpStatusCode INT            NULL,
-                DurationMs     INT            NOT NULL,
-                Payload        NVARCHAR(MAX)  NULL,
-                [Error]        NVARCHAR(1000) NULL
-            );
-
-            CREATE INDEX IX_HealthChecks_Target_CheckedAtUtc ON dbo.HealthChecks (Target, CheckedAtUtc);
-        END
-        """;
-
-    private const string InsertHealthSql = """
-        INSERT INTO dbo.HealthChecks (CheckedAtUtc, Target, Status, HttpStatusCode, DurationMs, Payload, [Error])
-        VALUES (@CheckedAtUtc, @Target, @Status, @HttpStatusCode, @DurationMs, @Payload, @Error);
-        """;
-
     private const int PayloadMaxLength = 20000;
     private const int ErrorMaxLength = 1000;
+    private const int SchemaCommandTimeoutSeconds = 60;
 
     private readonly string _connectionString;
+    private readonly StorageOptions _storage;
+    private readonly StorageState _state;
+    private readonly MaintenanceCoordinator _coordinator;
     private readonly ILogger<MonitoringRepository> _logger;
     private readonly SemaphoreSlim _schemaLock = new(1, 1);
+
+    /// <summary>
+    /// The payload and status stored for each target last time, used only when payload
+    /// de-duplication is switched on. Bounded by the number of configured targets, never by the
+    /// number of rows.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, (string Status, string? Payload)> _lastPayloads = new(StringComparer.Ordinal);
+
     private bool _schemaReady;
 
-    public MonitoringRepository(IOptions<MonitoringOptions> options, ILogger<MonitoringRepository> logger)
+    public MonitoringRepository(
+        IOptions<MonitoringOptions> options,
+        IOptions<StorageOptions> storage,
+        StorageState state,
+        MaintenanceCoordinator coordinator,
+        ILogger<MonitoringRepository> logger)
     {
         _connectionString = options.Value.ConnectionString;
+        _storage = storage.Value;
+        _state = state;
+        _coordinator = coordinator;
         _logger = logger;
     }
 
+    /// <summary>
+    /// Appends one scrape. Bulk copy rather than one INSERT per row: a scrape is dozens of samples
+    /// and a single statement per row would turn every probe into dozens of round trips.
+    /// </summary>
     public async Task WriteMetricsAsync(IReadOnlyList<MetricSample> samples, CancellationToken cancellationToken)
     {
         if (samples.Count == 0)
@@ -73,10 +59,15 @@ public sealed class MonitoringRepository
             return;
         }
 
+        // The collectors already stop scraping at this rung; this is the second net, for a scrape
+        // that was already in flight when the ladder moved. One read of one flag, no waiting.
+        if (_state.MetricWritesPaused)
+        {
+            return;
+        }
+
         await using var connection = await OpenConnectionAsync(cancellationToken);
 
-        // Bulk copy: one scrape is dozens of samples, and a single INSERT per row would
-        // turn a scrape into dozens of round trips.
         using var table = BuildMetricsTable(samples);
         using var bulkCopy = new SqlBulkCopy(connection)
         {
@@ -90,24 +81,54 @@ public sealed class MonitoringRepository
             bulkCopy.ColumnMappings.Add(column.ColumnName, column.ColumnName);
         }
 
-        await bulkCopy.WriteToServerAsync(table, cancellationToken);
+        try
+        {
+            await bulkCopy.WriteToServerAsync(table, cancellationToken);
+        }
+        catch (SqlException exception) when (SqlFaults.IsSpaceFault(exception))
+        {
+            ReportRefusedWrite("storing metric samples", exception);
+            throw new StorageCapacityException("Metric samples could not be stored.", _state.Capacity, exception);
+        }
     }
 
+    /// <summary>Appends one probe result.</summary>
     public async Task WriteHealthCheckAsync(HealthSample sample, CancellationToken cancellationToken)
     {
+        // The ladder is asked before the connection is opened, not after the insert fails: a
+        // measurement that already says "health only" is enough reason to skip, and skipping is
+        // what keeps a full database from being filled by the last rows that still fit. The
+        // append path never waits for anything - it reads one flag and carries on.
+        if (_state.MetricWritesPaused)
+        {
+            return;
+        }
+
+        var stored = _storage.DeduplicatePayloads ? Deduplicate(sample) : sample;
+
         await using var connection = await OpenConnectionAsync(cancellationToken);
-        await using var command = new SqlCommand(InsertHealthSql, connection);
+        await using var command = new SqlCommand(InsertHealthSql, connection) { CommandTimeout = 60 };
 
-        command.Parameters.AddWithValue("@CheckedAtUtc", sample.CheckedAtUtc);
-        command.Parameters.AddWithValue("@Target", Truncate(sample.Target, 100));
-        command.Parameters.AddWithValue("@Status", Truncate(sample.Status, 32));
-        command.Parameters.AddWithValue("@HttpStatusCode", (object?)sample.HttpStatusCode ?? DBNull.Value);
-        command.Parameters.AddWithValue("@DurationMs", sample.DurationMs);
-        command.Parameters.AddWithValue("@Payload", (object?)Truncate(sample.Payload, PayloadMaxLength) ?? DBNull.Value);
-        command.Parameters.AddWithValue("@Error", (object?)Truncate(sample.Error, ErrorMaxLength) ?? DBNull.Value);
+        command.Parameters.Add(new SqlParameter("@CheckedAtUtc", SqlDbType.DateTime2) { Value = stored.CheckedAtUtc });
+        command.Parameters.Add(new SqlParameter("@Target", SqlDbType.NVarChar, 100) { Value = Truncate(stored.Target, 100) });
+        command.Parameters.Add(new SqlParameter("@Status", SqlDbType.NVarChar, 32) { Value = Truncate(stored.Status, 32) });
+        command.Parameters.Add(new SqlParameter("@HttpStatusCode", SqlDbType.Int) { Value = (object?)stored.HttpStatusCode ?? DBNull.Value });
+        command.Parameters.Add(new SqlParameter("@DurationMs", SqlDbType.Int) { Value = stored.DurationMs });
+        command.Parameters.Add(new SqlParameter("@Payload", SqlDbType.NVarChar, -1) { Value = (object?)Truncate(stored.Payload, PayloadMaxLength) ?? DBNull.Value });
+        command.Parameters.Add(new SqlParameter("@Error", SqlDbType.NVarChar, ErrorMaxLength) { Value = (object?)Truncate(stored.Error, ErrorMaxLength) ?? DBNull.Value });
 
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        try
+        {
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+        catch (SqlException exception) when (SqlFaults.IsSpaceFault(exception))
+        {
+            ReportRefusedWrite("storing a health check", exception);
+            throw new StorageCapacityException("The health check could not be stored.", _state.Capacity, exception);
+        }
     }
+
+    // -----------------------------------------------------------------------
 
     private async Task<SqlConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
@@ -117,12 +138,17 @@ public sealed class MonitoringRepository
                 "Monitoring:ConnectionString is not configured, so there is nowhere to store what the probes collect.");
         }
 
-        await EnsureSchemaAsync(cancellationToken);
-
         var connection = new SqlConnection(_connectionString);
+
         try
         {
             await connection.OpenAsync(cancellationToken);
+
+            // The schema is created on the connection that is already open rather than on a second
+            // one: an unreachable database must not stop the host, and a probe should not pay for
+            // two connections to write one row.
+            await EnsureSchemaAsync(connection, cancellationToken);
+
             return connection;
         }
         catch
@@ -132,7 +158,11 @@ public sealed class MonitoringRepository
         }
     }
 
-    private async Task EnsureSchemaAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// Creates the raw tables once per instance. Every statement is guarded, so running it against
+    /// a database that already has them changes nothing.
+    /// </summary>
+    private async Task EnsureSchemaAsync(SqlConnection connection, CancellationToken cancellationToken)
     {
         if (_schemaReady)
         {
@@ -147,18 +177,64 @@ public sealed class MonitoringRepository
                 return;
             }
 
-            await using var connection = new SqlConnection(_connectionString);
-            await connection.OpenAsync(cancellationToken);
-            await using var command = new SqlCommand(SchemaSql, connection) { CommandTimeout = 60 };
-            await command.ExecuteNonQueryAsync(cancellationToken);
+            await using var command = new SqlCommand(MonitoringSchema.RawTablesSql, connection)
+            {
+                CommandTimeout = SchemaCommandTimeoutSeconds
+            };
 
+            await command.ExecuteNonQueryAsync(cancellationToken);
             _schemaReady = true;
+
             _logger.LogInformation("Monitoring schema is ready in the configured database.");
         }
         finally
         {
             _schemaLock.Release();
         }
+    }
+
+    /// <summary>
+    /// Records a refused write and wakes everything that can react to it. The count is what turns
+    /// "it failed again" into "it has been full for an hour".
+    /// </summary>
+    private void ReportRefusedWrite(string operation, SqlException exception)
+    {
+        var description = SqlFaults.Describe(exception);
+        var faults = _state.ReportWriteFault($"{operation} was refused for lack of room: {description}", null);
+
+        _coordinator.RequestCapacityCheck();
+        _coordinator.RequestCompaction(CompactionTrigger.WriteFault);
+
+        _logger.LogError(
+            exception,
+            "{Operation} was refused for lack of room ({Faults} refused writes since start). The capacity engine has been "
+            + "woken and a compaction pass requested. {Description}",
+            operation, faults, description);
+    }
+
+    /// <summary>
+    /// Drops the body of a health row whose status and payload are identical to the one stored last
+    /// time for the same target. Off by default: the shipped dashboard reads the body of every row
+    /// through <c>OPENJSON</c>, and a row without a body would draw a gap in those panels.
+    /// </summary>
+    private HealthSample Deduplicate(HealthSample sample)
+    {
+        if (sample.Payload is null)
+        {
+            return sample;
+        }
+
+        var key = sample.Target ?? string.Empty;
+
+        if (_lastPayloads.TryGetValue(key, out var previous)
+            && string.Equals(previous.Status, sample.Status, StringComparison.Ordinal)
+            && string.Equals(previous.Payload, sample.Payload, StringComparison.Ordinal))
+        {
+            return sample with { Payload = null };
+        }
+
+        _lastPayloads[key] = (sample.Status ?? string.Empty, sample.Payload);
+        return sample;
     }
 
     private static DataTable BuildMetricsTable(IReadOnlyList<MetricSample> samples)
@@ -183,9 +259,14 @@ public sealed class MonitoringRepository
         return table;
     }
 
+    private const string InsertHealthSql = """
+        INSERT INTO dbo.HealthChecks (CheckedAtUtc, Target, Status, HttpStatusCode, DurationMs, Payload, [Error])
+        VALUES (@CheckedAtUtc, @Target, @Status, @HttpStatusCode, @DurationMs, @Payload, @Error);
+        """;
+
     /// <summary>
-    /// An over-long string would fail the whole batch, so it is cut to the column width
-    /// instead of losing the row.
+    /// An over-long string would fail the whole batch, so it is cut to the column width instead of
+    /// losing the row.
     /// </summary>
     private static string? Truncate(string? value, int maxLength) =>
         value is null || value.Length <= maxLength ? value : value[..maxLength];

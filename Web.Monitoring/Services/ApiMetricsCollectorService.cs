@@ -11,17 +11,20 @@ public sealed class ApiMetricsCollectorService : MonitoredBackgroundService
     private readonly ProbeHttpClient _client;
     private readonly MonitoringRepository _repository;
     private readonly MonitoringOptions _options;
+    private readonly StorageState _storageState;
 
     public ApiMetricsCollectorService(
         MonitoringState state,
         ProbeHttpClient client,
         MonitoringRepository repository,
+        StorageState storageState,
         IOptions<MonitoringOptions> options,
         ILogger<ApiMetricsCollectorService> logger)
         : base(state, logger)
     {
         _client = client;
         _repository = repository;
+        _storageState = storageState;
         _options = options.Value;
     }
 
@@ -31,6 +34,22 @@ public sealed class ApiMetricsCollectorService : MonitoredBackgroundService
 
     protected override async Task<ProbeOutcome> RunOnceAsync(CancellationToken cancellationToken)
     {
+        // The database is above the health-only rung. Storing more metric rows would push it over
+        // the edge where it refuses writes entirely - and a refused write is what turned the last
+        // build's /health into a 503 for weeks. The scrape is skipped rather than performed and
+        // thrown away, so the API is not asked for data nobody will keep, and the run is recorded
+        // as a success because the monitor is behaving exactly as configured: /health says so in
+        // its storage section, and the capacity log says why.
+        if (_storageState.MetricWritesPaused)
+        {
+            var message = "metric writes are paused by the capacity policy, so the scrape was skipped.";
+            Logger.LogWarning(
+                "Skipping the {Url} scrape: {Message} The database is at {Percent:0.#}% of its ceiling.",
+                Options.Url, message, _storageState.Capacity?.UsedPercentOfMax ?? 0);
+
+            return new ProbeOutcome(200, message);
+        }
+
         // The moment the run started, exactly as the health probe stamps its rows.
         var collectedAtUtc = DateTime.UtcNow;
         var response = await _client.GetAsync(Options, cancellationToken);

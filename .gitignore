@@ -1,0 +1,47 @@
+# ---------------------------------------------------------------------------
+# Build output. Note: files that were already committed under bin/ and obj/ stay
+# tracked until they are removed from the index on purpose
+# (git rm -r --cached Web.Monitoring/bin Web.Monitoring/obj) - this file only
+# stops *new* build output from being added.
+# ---------------------------------------------------------------------------
+bin/
+obj/
+artifacts/
+publish/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# ---------------------------------------------------------------------------
+# Visual Studio / Rider / VS Code
+# ---------------------------------------------------------------------------
+.vs/
+.vscode/
+.idea/
+*.DotSettings.user
+solutionUserOptions
+
+# ---------------------------------------------------------------------------
+# Secrets. The Grafana stack reads its SQL password and admin password from
+# grafana/.env, which is copied from grafana/.env.example and never committed.
+# ---------------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+secrets.json
+appsettings.Production.json
+appsettings.Local.json
+
+# ---------------------------------------------------------------------------
+# Local tooling output
+# ---------------------------------------------------------------------------
+TestResults/
+*.coverage
+*.coveragexml
+[Tt]est[Rr]esults/
+AppPackages/
+BundleArtifacts/
+servicefabric/

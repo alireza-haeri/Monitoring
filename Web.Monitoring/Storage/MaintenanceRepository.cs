@@ -1,0 +1,788 @@
+namespace Web.Monitoring.Storage;
+
+/// <summary>
+/// Everything that reads or rewrites what is already in a monitoring database: the capacity
+/// measurement, the summarise-and-delete passes, the expired-summary purges, the emergency purge
+/// and the journal they all write to.
+/// <para>
+/// It is deliberately separate from <see cref="MonitoringRepository"/>, which only appends. The
+/// two have opposite shapes - one is a hot path that must never block, the other is a background
+/// job that may take minutes - and keeping them apart is what lets the append path stay simple
+/// enough to trust while the maintenance path stays complicated enough to be safe.
+/// </para>
+/// <para>
+/// Every statement runs against one connection opened for that operation. Connections are pooled,
+/// so this costs nothing and means a long maintenance pass never holds a connection the probes
+/// need, and a probe never waits behind one.
+/// </para>
+/// </summary>
+public sealed class MaintenanceRepository
+{
+    private const int MaxMessageLength = 900;
+
+    private readonly string _connectionString;
+    private readonly StorageOptions _storage;
+    private readonly CapacityOptions _capacity;
+    private readonly StorageState _state;
+    private readonly ILogger<MaintenanceRepository> _logger;
+    private readonly SemaphoreSlim _schemaLock = new(1, 1);
+
+    private bool _schemaReady;
+
+    public MaintenanceRepository(
+        IOptions<MonitoringOptions> options,
+        IOptions<StorageOptions> storage,
+        IOptions<CapacityOptions> capacity,
+        StorageState state,
+        ILogger<MaintenanceRepository> logger)
+    {
+        _connectionString = options.Value.ConnectionString;
+        _storage = storage.Value;
+        _capacity = capacity.Value;
+        _state = state;
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Creates the tables the maintenance jobs need. Guarded, so running it against a database
+    /// that already has them changes nothing, and called lazily by the first job rather than at
+    /// startup so an unreachable database cannot stop the host.
+    /// </summary>
+    public async Task EnsureSchemaAsync(CancellationToken cancellationToken)
+    {
+        if (_schemaReady)
+        {
+            return;
+        }
+
+        await _schemaLock.WaitAsync(cancellationToken);
+        try
+        {
+            if (_schemaReady)
+            {
+                return;
+            }
+
+            await using var connection = await OpenAsync(cancellationToken);
+            await using var command = new SqlCommand(MonitoringSchema.MaintenanceTablesSql, connection)
+            {
+                CommandTimeout = _storage.CommandTimeout
+            };
+
+            await command.ExecuteNonQueryAsync(cancellationToken);
+            _schemaReady = true;
+
+            _logger.LogInformation("Storage engine schema is ready: rollup tables and the maintenance journal exist.");
+        }
+        finally
+        {
+            _schemaLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Measures the database: how much it holds, how much it may hold, and which rung of the
+    /// ladder that puts it on. Read-only catalog views, so it works with the least privileged
+    /// login a shared host will hand out.
+    /// </summary>
+    public async Task<CapacitySnapshot> ReadCapacityAsync(CancellationToken cancellationToken)
+    {
+        await EnsureSchemaAsync(cancellationToken);
+
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(MonitoringSchema.CapacitySql, connection)
+        {
+            CommandTimeout = _storage.CommandTimeout
+        };
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+        if (!await reader.ReadAsync(cancellationToken))
+        {
+            throw new InvalidOperationException("The capacity query returned no row, which means sys.database_files is empty.");
+        }
+
+        var measurements = new CapacityMeasurements(
+            UsedMb: ReadInt64(reader, "used_mb"),
+            DataFileMb: ReadInt64(reader, "data_file_mb"),
+            MaxFileMb: ReadInt64(reader, "data_max_mb"),
+            MaxIsUnlimited: ReadInt32(reader, "unlimited_files") > 0,
+            LogFileMb: ReadInt64(reader, "log_file_mb"));
+
+        var databaseName = reader.IsDBNull(0) ? "(unknown)" : reader.GetString(0);
+
+        var snapshot = CapacityLadder.Evaluate(
+            databaseName,
+            measurements,
+            _capacity,
+            DateTime.UtcNow);
+
+        _logger.LogDebug(
+            "Capacity of {Database}: {Used} MB used of a {Max} MB ceiling ({Percent:0.#}%), budget {Budget} MB, log {Log} MB.",
+            snapshot.DatabaseName, snapshot.UsedMb, snapshot.MaxMb, snapshot.UsedPercentOfMax, snapshot.BudgetMb, measurements.LogFileMb);
+
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Runs one maintenance pass: every job in the plan, then every expired-summary purge.
+    /// <para>
+    /// A pass that runs out of its span budget reports <see cref="CompactionTrigger.Status.Partial"/>
+    /// rather than failing - the spans it committed stay committed, and the next trigger picks the
+    /// same work up where it stopped. That is the property that makes a first run against a
+    /// three-week backlog safe: it does not have to finish in one go.
+    /// </para>
+    /// </summary>
+    public async Task<CompactionRunSnapshot> RunPassAsync(
+        MaintenancePlan plan,
+        string trigger,
+        CancellationToken cancellationToken)
+    {
+        var startedAtUtc = DateTime.UtcNow;
+        var stopwatch = Stopwatch.StartNew();
+        var rawDeleted = 0L;
+        var rollupsInserted = 0L;
+        var spansProcessed = 0;
+        var status = CompactionTrigger.Status.Completed;
+        var messages = new List<string>(plan.Warnings);
+
+        try
+        {
+            foreach (var job in plan.Jobs)
+            {
+                var outcome = await RunJobAsync(job, cancellationToken);
+                rawDeleted += outcome.RawDeleted;
+                rollupsInserted += outcome.RollupsInserted;
+                spansProcessed += outcome.Spans;
+
+                if (outcome.Message is not null)
+                {
+                    messages.Add(outcome.Message);
+                }
+
+                if (!outcome.Finished)
+                {
+                    status = CompactionTrigger.Status.Partial;
+                    break;
+                }
+            }
+
+            foreach (var purge in plan.Purges)
+            {
+                rawDeleted += await PurgeExpiredSummariesAsync(purge, cancellationToken);
+            }
+        }
+        catch (SqlException exception) when (SqlFaults.IsSpaceFault(exception))
+        {
+            // The database refused the maintenance write itself. Stopping here and letting the
+            // emergency purge take over is the whole point: a compaction that cannot allocate a
+            // page must not keep retrying into a wall.
+            var description = SqlFaults.Describe(exception);
+            status = CompactionTrigger.Status.Failed;
+            messages.Add("The database refused the maintenance write for lack of room, so the pass stopped and the emergency purge takes over. " + description);
+
+            _logger.LogError(
+                exception,
+                "Maintenance pass ({Trigger}) stopped: the database is out of room. {Description}",
+                trigger, description);
+            _state.ReportError("compaction", description);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            status = CompactionTrigger.Status.Partial;
+            messages.Add("Shutdown interrupted the pass. The spans that were committed stay committed; the rest resume on the next trigger.");
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            status = CompactionTrigger.Status.Failed;
+            messages.Add(exception.Message);
+
+            _logger.LogError(exception, "Maintenance pass ({Trigger}) failed.", trigger);
+            _state.ReportError("compaction", exception.Message);
+        }
+
+        var snapshot = new CompactionRunSnapshot(
+            Trigger: trigger,
+            Status: status,
+            StartedAtUtc: startedAtUtc,
+            FinishedAtUtc: DateTime.UtcNow,
+            RawDeleted: rawDeleted,
+            RollupsInserted: rollupsInserted,
+            Spans: spansProcessed,
+            ElapsedMilliseconds: (long)stopwatch.Elapsed.TotalMilliseconds,
+            Message: JoinMessages(messages));
+
+        await TryRecordRunAsync(snapshot, "compaction", cancellationToken);
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Deletes the oldest raw rows in batches until the database is back under
+    /// <paramref name="stopWhenBelowPercentOfMax"/>, or until the batch budget runs out.
+    /// <para>
+    /// This is the last resort, and it ignores the retention policy on purpose: it deletes rows
+    /// the policy says to keep, because a database that refuses every write has already lost the
+    /// data the policy was protecting. It is also the code path the previous build was missing -
+    /// its emergency cleanup keyed on one error number that production never threw.
+    /// </para>
+    /// </summary>
+    public async Task<CompactionRunSnapshot> EmergencyPurgeAsync(
+        double stopWhenBelowPercentOfMax,
+        CancellationToken cancellationToken)
+    {
+        var startedAtUtc = DateTime.UtcNow;
+        var stopwatch = Stopwatch.StartNew();
+        var deleted = 0L;
+        var batches = 0;
+        var status = CompactionTrigger.Status.Completed;
+        var messages = new List<string>();
+        var batchRows = _storage.EffectiveEmergencyBatchRows;
+        var maxBatches = _capacity.EffectiveEmergencyMaxBatchesPerCycle;
+
+        try
+        {
+            await EnsureSchemaAsync(cancellationToken);
+
+            while (batches < maxBatches)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                var batchDeleted = 0L;
+
+                await using (var connection = await OpenAsync(cancellationToken))
+                {
+                    // One cutoff for the whole batch. The two deletes are a single decision about
+                    // what "old enough" means, so they must not be taken milliseconds apart.
+                    var cutoffUtc = DateTime.UtcNow;
+
+                    batchDeleted += await ExecuteAsync(
+                        connection,
+                        null,
+                        MaintenanceSql.EmergencyMetricSql,
+                        new[] { Int32Parameter("@BatchRows", batchRows), Date2Parameter("@Cutoff", cutoffUtc) },
+                        cancellationToken);
+
+                    batchDeleted += await ExecuteAsync(
+                        connection,
+                        null,
+                        MaintenanceSql.EmergencyHealthSql,
+                        new[] { Int32Parameter("@BatchRows", batchRows), Date2Parameter("@Cutoff", cutoffUtc) },
+                        cancellationToken);
+                }
+
+                deleted += batchDeleted;
+                batches++;
+
+                if (batchDeleted == 0)
+                {
+                    messages.Add("There was nothing old enough left to delete, so the purge stopped.");
+                    break;
+                }
+
+                var measured = await ReadCapacityAsync(cancellationToken);
+                if (measured.UsedPercentOfMax < stopWhenBelowPercentOfMax)
+                {
+                    messages.Add(
+                        $"Purged {deleted} raw rows in {batches} batches; the database is back to {measured.UsedPercentOfMax:0.#}% of its ceiling.");
+                    break;
+                }
+
+                if (batches < maxBatches)
+                {
+                    await Task.Delay(_storage.EmergencyPause, cancellationToken);
+                }
+            }
+
+            if (status != CompactionTrigger.Status.Failed && batches >= maxBatches)
+            {
+                status = CompactionTrigger.Status.Partial;
+                messages.Add(
+                    $"The batch budget ({maxBatches}) ran out; the next cycle continues where this one stopped.");
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            status = CompactionTrigger.Status.Partial;
+            messages.Add("Shutdown interrupted the purge.");
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            status = CompactionTrigger.Status.Failed;
+            messages.Add(exception.Message);
+
+            _logger.LogError(exception, "The emergency purge failed.");
+            _state.ReportError("emergency-purge", exception.Message);
+        }
+
+        var snapshot = new CompactionRunSnapshot(
+            Trigger: CompactionTrigger.Capacity,
+            Status: status,
+            StartedAtUtc: startedAtUtc,
+            FinishedAtUtc: DateTime.UtcNow,
+            RawDeleted: deleted,
+            RollupsInserted: 0,
+            Spans: batches,
+            ElapsedMilliseconds: (long)stopwatch.Elapsed.TotalMilliseconds,
+            Message: JoinMessages(messages));
+
+        await TryRecordRunAsync(snapshot, "emergency-purge", cancellationToken);
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Gives the space back to the operating system, when the configuration asks for it.
+    /// <para>
+    /// Off by default, and never fatal: deleting rows does not shrink a file, but shrinking on
+    /// shared hosting is frequently refused, and a refusal here must not take a working monitor
+    /// down with it. The retention budget is what keeps the database inside its limit; the shrink
+    /// is a courtesy.
+    /// </para>
+    /// </summary>
+    public async Task ShrinkDataFilesAsync(CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+
+        var fileNames = new List<string>();
+
+        await using (var command = new SqlCommand(MonitoringSchema.DataFileNamesSql, connection)
+                     {
+                         CommandTimeout = _storage.CommandTimeout
+                     })
+        {
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                fileNames.Add(reader.GetString(0));
+            }
+        }
+
+        foreach (var fileName in fileNames)
+        {
+            try
+            {
+                await ExecuteAsync(
+                    connection,
+                    null,
+                    MaintenanceSql.ShrinkFile(fileName),
+                    Array.Empty<SqlParameter>(),
+                    cancellationToken);
+
+                _logger.LogInformation("Data file {File} was shrunk.", fileName);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "DBCC SHRINKFILE on {File} was refused or failed. The database keeps the space it has; "
+                    + "the retention budget, not the shrink, is what keeps it inside its limit.",
+                    fileName);
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // One job.
+    // -----------------------------------------------------------------------
+
+    private async Task<JobOutcome> RunJobAsync(CompactionJob job, CancellationToken cancellationToken)
+    {
+        var oldest = job.IsHealth
+            ? await ReadOldestAsync(MaintenanceSql.OldestHealthSql, job.CutoffUtc, null, Array.Empty<SqlParameter>(), cancellationToken)
+            : await ReadOldestAsync(
+                MaintenanceSql.OldestMetricSql(job.NameFilterSql),
+                job.CutoffUtc,
+                job.NameFilterSql,
+                FilterParameters(job),
+                cancellationToken);
+
+        if (oldest is null)
+        {
+            return JobOutcome.None;
+        }
+
+        var totalSpans = BucketMath.CountSpans(oldest.Value, job.CutoffUtc, job.SpanMinutes);
+        var spans = BucketMath.Spans(oldest.Value, job.CutoffUtc, job.SpanMinutes, _storage.EffectiveMaxSpansPerPass);
+
+        if (spans.Count == 0)
+        {
+            return JobOutcome.None;
+        }
+
+        var rawDeleted = 0L;
+        var rollupsInserted = 0L;
+        var message = (string?)null;
+        var rowsBudget = _storage.EffectiveMaxRowsPerTransaction;
+
+        foreach (var span in spans)
+        {
+            var rows = await CountRowsAsync(job, span, cancellationToken);
+
+            rollupsInserted += await SummariseSpanAsync(job, span, cancellationToken);
+            rawDeleted += await DeleteRawAsync(job, span, cancellationToken);
+
+            if (rows > rowsBudget && message is null)
+            {
+                message =
+                    $"{job.Name}: one span held {rows} raw rows, more than the {rowsBudget} rows a transaction is sized for. "
+                    + "It completed, but Storage:SpanMinutes or Storage:MaxRowsPerTransaction is worth a look.";
+
+                _logger.LogWarning("{Message}", message);
+            }
+        }
+
+        var finished = spans.Count >= totalSpans;
+
+        if (!finished)
+        {
+            message =
+                $"{job.Name}: {spans.Count} of {totalSpans} spans processed; the rest resume on the next trigger. "
+                + "Raise Storage:MaxSpansPerPass to finish a deep backlog in one pass.";
+        }
+
+        return new JobOutcome(rawDeleted, rollupsInserted, spans.Count, finished, message);
+    }
+
+    /// <summary>
+    /// Summarises one span through the whole layer chain, in a single transaction.
+    /// <para>
+    /// One transaction for the whole chain is what makes the span the unit of safety: either every
+    /// layer has the span's summaries or none of them do, and the raw rows are only deleted after
+    /// this has committed. A crash in between leaves the raw rows untouched, so the next pass
+    /// rebuilds the same summaries from the same rows and nothing is lost.
+    /// </para>
+    /// </summary>
+    private async Task<long> SummariseSpanAsync(CompactionJob job, TimeRange span, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(cancellationToken);
+
+        var inserted = 0L;
+        var chain = job.BucketMinutesChain;
+
+        for (var index = 0; index < chain.Count; index++)
+        {
+            var bucket = chain[index];
+
+            var deleteSql = job.IsHealth
+                ? MaintenanceSql.DeleteHealthRollupWindow(bucket)
+                : MaintenanceSql.DeleteMetricRollupWindow(bucket, job.NameFilterSql);
+
+            var insertSql = index == 0
+                ? job.IsHealth
+                    ? MaintenanceSql.InsertHealthFromRaw(bucket)
+                    : MaintenanceSql.InsertMetricsFromRaw(bucket, job.NameFilterSql)
+                : job.IsHealth
+                    ? MaintenanceSql.InsertHealthFromRollups(chain[index - 1], bucket)
+                    : MaintenanceSql.InsertMetricsFromRollups(chain[index - 1], bucket, job.NameFilterSql);
+
+            inserted += await ExecuteAsync(connection, transaction, deleteSql, WindowParameters(job, span), cancellationToken);
+            inserted += await ExecuteAsync(connection, transaction, insertSql, WindowParameters(job, span), cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return inserted;
+    }
+
+    /// <summary>
+    /// Deletes the raw rows of one span that this job owns and has outlived. One statement, so the
+    /// span is either entirely deleted or not at all - a half-deleted span would be summarised
+    /// again from the rows that survived, and the summary would lose what was already gone.
+    /// </summary>
+    private async Task<long> DeleteRawAsync(CompactionJob job, TimeRange span, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+
+        var sql = job.IsHealth
+            ? MaintenanceSql.DeleteHealthRawSql
+            : MaintenanceSql.DeleteMetricRawSql(job.NameFilterSql);
+
+        var parameters = new List<SqlParameter>
+        {
+            Date2Parameter("@From", span.From),
+            Date2Parameter("@To", span.To),
+            Date2Parameter("@Cutoff", job.CutoffUtc)
+        };
+
+        if (!job.IsHealth)
+        {
+            AddFilterParameters(parameters, job.NameFilterParameters);
+        }
+
+        return await ExecuteAsync(connection, null, sql, parameters, cancellationToken);
+    }
+
+    private async Task<long> PurgeExpiredSummariesAsync(RollupPurge purge, CancellationToken cancellationToken)
+    {
+        var batchRows = _storage.EffectiveEmergencyBatchRows;
+        var total = 0L;
+
+        await using var connection = await OpenAsync(cancellationToken);
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var sql = purge.IsHealth
+                ? MaintenanceSql.PurgeHealthRollupsSql
+                : MaintenanceSql.PurgeMetricRollupsSql(purge.NameFilterSql);
+
+            var parameters = new List<SqlParameter>
+            {
+                Int32Parameter("@BatchRows", batchRows),
+                Int32Parameter("@BucketMinutes", purge.BucketMinutes),
+                Date2Parameter("@ExpiresBefore", purge.ExpiresBeforeUtc)
+            };
+
+            if (!purge.IsHealth)
+            {
+                AddFilterParameters(parameters, purge.NameFilterParameters);
+            }
+
+            var deleted = await ExecuteAsync(connection, null, sql, parameters, cancellationToken);
+            total += deleted;
+
+            if (deleted < batchRows)
+            {
+                return total;
+            }
+
+            await Task.Delay(_storage.EmergencyPause, cancellationToken);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Small reads and writes.
+    // -----------------------------------------------------------------------
+
+    private async Task<DateTime?> ReadOldestAsync(
+        string sql,
+        DateTime cutoffUtc,
+        string? nameFilterSql,
+        IReadOnlyList<SqlParameter> filterParameters,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = new SqlCommand(sql, connection) { CommandTimeout = _storage.CommandTimeout };
+
+        command.Parameters.Add(Date2Parameter("@Cutoff", cutoffUtc));
+
+        if (!string.IsNullOrEmpty(nameFilterSql))
+        {
+            AddFilterParameters(command.Parameters, filterParameters);
+        }
+
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        return result is DateTime value ? value : null;
+    }
+
+    private async Task<long> CountRowsAsync(CompactionJob job, TimeRange span, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+
+        var sql = job.IsHealth ? MaintenanceSql.CountHealthRowsSql : MaintenanceSql.CountMetricRowsSql(job.NameFilterSql);
+
+        var parameters = new List<SqlParameter>
+        {
+            Date2Parameter("@From", span.From),
+            Date2Parameter("@To", span.To)
+        };
+
+        if (!job.IsHealth)
+        {
+            AddFilterParameters(parameters, job.NameFilterParameters);
+        }
+
+        return await ExecuteAsync(connection, null, sql, parameters, cancellationToken, scalar: true);
+    }
+
+    private async Task TryRecordRunAsync(CompactionRunSnapshot run, string kind, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var connection = await OpenAsync(cancellationToken);
+
+            await using (var command = new SqlCommand(MaintenanceSql.InsertRunSql, connection)
+                         {
+                             CommandTimeout = _storage.CommandTimeout
+                         })
+            {
+                command.Parameters.Add(Date2Parameter("@StartedAtUtc", run.StartedAtUtc.UtcDateTime));
+                command.Parameters.Add(Date2Parameter("@FinishedAtUtc", run.FinishedAtUtc?.UtcDateTime ?? run.StartedAtUtc.UtcDateTime));
+                command.Parameters.Add(StringParameter("@Trigger", run.Trigger));
+                command.Parameters.Add(StringParameter("@Kind", kind));
+                command.Parameters.Add(StringParameter("@Status", run.Status));
+                command.Parameters.Add(Int64Parameter("@RawDeleted", run.RawDeleted));
+                command.Parameters.Add(Int64Parameter("@RollupsInserted", run.RollupsInserted));
+                command.Parameters.Add(Int32Parameter("@Spans", run.Spans));
+                command.Parameters.Add(Int64Parameter("@DurationMs", run.ElapsedMilliseconds));
+                command.Parameters.Add(StringParameter("@Message", run.Message ?? string.Empty));
+
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await PruneRunLogAsync(connection, cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            // The journal is evidence, not a dependency: failing to write it must not turn a
+            // successful pass into a failed one.
+            _logger.LogWarning(exception, "The maintenance run could not be recorded in dbo.MaintenanceRuns.");
+        }
+    }
+
+    private async Task PruneRunLogAsync(SqlConnection connection, CancellationToken cancellationToken)
+    {
+        var cutoffUtc = DateTime.UtcNow.AddDays(-_storage.EffectiveRunLogRetentionDays);
+        var batchRows = _storage.EffectiveEmergencyBatchRows;
+
+        while (true)
+        {
+            var deleted = await ExecuteAsync(
+                connection,
+                null,
+                MaintenanceSql.PruneRunLogSql,
+                new[] { Int32Parameter("@BatchRows", batchRows), Date2Parameter("@Cutoff", cutoffUtc) },
+                cancellationToken);
+
+            if (deleted < batchRows)
+            {
+                return;
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Plumbing.
+    // -----------------------------------------------------------------------
+
+    private async Task<SqlConnection> OpenAsync(CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(_connectionString))
+        {
+            throw new InvalidOperationException(
+                "Monitoring:ConnectionString is not configured, so there is nowhere to store what the probes collect.");
+        }
+
+        var connection = new SqlConnection(_connectionString);
+        try
+        {
+            await connection.OpenAsync(cancellationToken);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    private async Task<long> ExecuteAsync(
+        SqlConnection connection,
+        SqlTransaction? transaction,
+        string sql,
+        IReadOnlyList<SqlParameter> parameters,
+        CancellationToken cancellationToken,
+        bool scalar = false)
+    {
+        await using var command = new SqlCommand(sql, connection, transaction)
+        {
+            CommandTimeout = _storage.CommandTimeout
+        };
+
+        foreach (var parameter in parameters)
+        {
+            command.Parameters.Add(parameter);
+        }
+
+        if (scalar)
+        {
+            var result = await command.ExecuteScalarAsync(cancellationToken);
+            return result is null or DBNull ? 0 : Convert.ToInt64(result, CultureInfo.InvariantCulture);
+        }
+
+        return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static SqlParameter[] WindowParameters(CompactionJob job, TimeRange span)
+    {
+        var parameters = new List<SqlParameter>
+        {
+            Date2Parameter("@From", span.From),
+            Date2Parameter("@To", span.To),
+            Date2Parameter(MaintenanceSql.EpochParameter, BucketMath.EpochUtc)
+        };
+
+        if (!job.IsHealth)
+        {
+            AddFilterParameters(parameters, job.NameFilterParameters);
+        }
+
+        return parameters.ToArray();
+    }
+
+    private static SqlParameter[] FilterParameters(CompactionJob job)
+    {
+        var parameters = new List<SqlParameter>();
+        AddFilterParameters(parameters, job.NameFilterParameters);
+        return parameters.ToArray();
+    }
+
+    /// <summary>
+    /// Binds the <c>@n0, @n1, ...</c> placeholders <see cref="MetricNameFilter"/> emitted. The
+    /// names are positional, so the parameters and the statement cannot drift apart.
+    /// </summary>
+    private static void AddFilterParameters(List<SqlParameter> parameters, IReadOnlyList<string> operands)
+    {
+        for (var index = 0; index < operands.Count; index++)
+        {
+            parameters.Add(StringParameter("@n" + index.ToString(CultureInfo.InvariantCulture), operands[index]));
+        }
+    }
+
+    private static SqlParameter Date2Parameter(string name, DateTime value) =>
+        new(name, SqlDbType.DateTime2) { Value = value };
+
+    private static SqlParameter StringParameter(string name, string value) =>
+        new(name, SqlDbType.NVarChar, -1) { Value = value };
+
+    private static SqlParameter Int32Parameter(string name, int value) =>
+        new(name, SqlDbType.Int) { Value = value };
+
+    private static SqlParameter Int64Parameter(string name, long value) =>
+        new(name, SqlDbType.BigInt) { Value = value };
+
+    private static long ReadInt64(SqlDataReader reader, string name)
+    {
+        var ordinal = reader.GetOrdinal(name);
+        return reader.IsDBNull(ordinal) ? 0 : reader.GetInt64(ordinal);
+    }
+
+    private static int ReadInt32(SqlDataReader reader, string name)
+    {
+        var ordinal = reader.GetOrdinal(name);
+        return reader.IsDBNull(ordinal) ? 0 : reader.GetInt32(ordinal);
+    }
+
+    private static string JoinMessages(List<string> messages)
+    {
+        if (messages.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var joined = string.Join(" ", messages.Where(message => !string.IsNullOrWhiteSpace(message)));
+
+        return joined.Length <= MaxMessageLength ? joined : joined[..MaxMessageLength] + "…";
+    }
+
+    private readonly record struct JobOutcome(
+        long RawDeleted,
+        long RollupsInserted,
+        int Spans,
+        bool Finished,
+        string? Message)
+    {
+        public static JobOutcome None { get; } = new(0, 0, 0, true, null);
+    }
+}

@@ -6,4 +6,16 @@ public sealed record MonitoringSnapshot(
     string? Message,
     DateTimeOffset CheckedAtUtc,
     double UptimeSeconds,
-    IReadOnlyList<ProbeSnapshot> Probes);
+    IReadOnlyList<ProbeSnapshot> Probes)
+{
+    /// <summary>
+    /// What the storage engine is doing about the database: the latest capacity measurement, the
+    /// last compaction pass and whether metric writes are being held back.
+    /// <para>
+    /// Set by the endpoint rather than by <see cref="MonitoringState"/>, because probes and storage
+    /// are separate loops that happen to be reported together. Null only when the host was built
+    /// without the storage engine.
+    /// </para>
+    /// </summary>
+    public StorageSnapshot? Storage { get; init; }
+}

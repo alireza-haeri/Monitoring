@@ -8,6 +8,17 @@
              which keeps it out of every other project's build. -->
         <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
 
+        <!-- Pinned here so the project also builds, tests and publishes on its own
+             (dotnet build Web.Monitoring/Web.Monitoring.csproj). net8.0 is the LTS the
+             deployed binaries already target, so nothing changes for the host. -->
+        <TargetFramework>net8.0</TargetFramework>
+
+        <!-- Declared here rather than inherited: the sources are written against nullable
+             reference types and against the implicit global usings the files rely on, and a
+             standalone checkout has no Directory.Build.props to supply either one. -->
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+
         <RuntimeIdentifier>win-x64</RuntimeIdentifier>
 
           <!-- حالت وابسته به فریم‌ورک: Runtime همراه خروجی کپی نشود -->
