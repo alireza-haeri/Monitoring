@@ -39,16 +39,19 @@ public static class MetricNameFilter
 
         foreach (var entry in owned)
         {
+            // The parentheses close after the whole AND chain, not after the first comparison:
+            // the chain is one owner, and an owner is one unit when several are OR'ed together.
             var fragment = new StringBuilder();
             fragment.Append("(MetricName LIKE ");
             fragment.Append(Placeholder(values, entry.Like));
-            fragment.Append(')');
 
             foreach (var excluded in entry.ExcludedPatterns)
             {
                 fragment.Append(" AND MetricName NOT LIKE ");
                 fragment.Append(Placeholder(values, excluded));
             }
+
+            fragment.Append(')');
 
             fragments.Add(fragment.ToString());
         }
