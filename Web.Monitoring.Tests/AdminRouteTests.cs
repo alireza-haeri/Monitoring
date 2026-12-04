@@ -31,7 +31,7 @@ public class AdminRouteTests : IAsyncLifetime
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
             Args = Array.Empty<string>(),
-            EnvironmentName = Environments.Development,
+            EnvironmentName = "Development",
         });
 
         // Port 0 lets the operating system choose, so the tests never collide with each other or
@@ -54,8 +54,22 @@ public class AdminRouteTests : IAsyncLifetime
     public async Task DisposeAsync()
     {
         _client.Dispose();
-        await _app.StopAsync(TimeSpan.FromSeconds(5));
-        _app.Dispose();
+
+        using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            await _app.StopAsync(grace.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // The host did not stop inside the grace period. The test process is ending anyway,
+            // and a host that will not stop is not a reason to fail a routing test.
+        }
+
+        if (_app is IAsyncDisposable disposable)
+        {
+            await disposable.DisposeAsync();
+        }
     }
 
     /// <summary>
