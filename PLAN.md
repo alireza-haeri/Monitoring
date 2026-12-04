@@ -187,7 +187,9 @@ FROM sys.database_files;
 
 ## ۹. پنل ادمین
 
-- **میزبانی:** static files در `wwwroot/admin` + minimal API زیر `/admin/api/*` — بدون buildchain JS (vanilla JS یا Alpine از CDN… نه — آفلاین‌پسند: JS سبک محلی)، بدون وابستگی جدید.
+- **میزبانی:** صفحه یک **Razor Page** است (`Pages/Admin/Index.cshtml`) که با خودِ برنامه کامپایل می‌شود؛ assetها در `wwwroot/admin` و API دست‌نخورده زیر `/admin/api/*`. بدون buildchain JS (vanilla JS محلی)، بدون وابستگی جدید.
+  - چرا Razor Page و نه رشته‌ی C#: صفحه‌ای که داخل کد باشد نه highlighter دارد نه رنگ‌خطا، و هر تغییرش یک build کامل از مانیتور می‌خواست. حالا `dotnet build` خودش صحت markup را می‌سنجد.
+  - **عقده‌ای که باید دانست:** یک Razor Page هم مثل هر endpoint دیگری از طریق *application parts* کشف می‌شود و آن کشف از `IWebHostEnvironment.ApplicationName` یعنی نام assembly ورودی انجام می‌شود. به همین دلیل تستِ مسیرها باید assembly برنامه را صریح معرفی کند (`AddApplicationPart`) — وگرنه `/admin` در تست ۴۰۴ می‌دهد در حالی که در production کار می‌کند.
 - **ورود:** `POST /admin/api/login` با رمز (از appsettings؛ **SHA256+salt hash** ذخیره می‌شود نه plain — همان سادگی، بدون هزینه) → cookie HttpOnly؛ rate-limit: ۵ خطا در ۵ دقیقه per IP (in-memory).
 - **صفحه‌ها:**
   1. **داشبورد ظرفیت** — per پروژه: used/max/percent، نردبان، آخرین compaction
@@ -307,7 +309,10 @@ FROM sys.database_files;
 
 ### ۱۶.۳ سخت‌سازی (فاز ۴)
 
-- **`ProbeWatchdog`:** probeای که از بودجه‌ی زمانی‌اش (`interval × factor`، سقف ۳۰ ثانیه) بیشتر بی‌حرکت بماند، stale حساب می‌شود و `WatchdogService` آن را restart می‌کند. probeای که هیچ‌وقت اجرا نشده با `RegisteredAtUtc` سنجیده می‌شود، نه با صفر.
+- **`ProbeWatchdog`:** probeای که از بودجه‌ی زمانی‌اش بیشتر بی‌حرکت بماند، stale حساب می‌شود و `WatchdogService` آن را restart می‌کند. probeای که هیچ‌وقت اجرا نشده با `RegisteredAtUtc` سنجیده می‌شود، نه با صفر.
+  - بودجه `interval × factor` (کف ۳۰ ثانیه) **نیست**؛ همان چیزی است که probe قول داده: همان عدد، یا انتظارِ بعد از آخرین خطا (`ProbeBackoff`)، یا `InitialDelay` — هرکدام بزرگ‌تر بود، به‌علاوه‌ی یک‌چهارمِ آن به‌عنوانِ فرصت.
+  - دلیلش یک باگ واقعی بود: probeای که مدام می‌شکند طبق طراحی فاصله‌اش را زیاد می‌کند (تا ۱۵ دقیقه)، ولی بودجه فقط `interval × factor` بود — پس watchdog همان probe را restart می‌کرد که داشت استراحتش را تمام می‌کرد. و بدتر: `StopProbeAsync` probe را از state پاک می‌کند، شمارنده‌ی خطا هم پاک می‌شد، نردبان backoff از صفر شروع می‌شد و **تارگِی که خوابیده بود تا ابد با interval اصلی صدا زده می‌شد** — دقیقاً همان چیزی که backoff برای جلوگیری از آن ساخته شد.
+  - probeای که واقعاً مرده همچنان پیدا می‌شود: گزارش‌دادنِ تلاش را متوقف می‌کند، پس سکوتش از قولِ خودش بزرگ‌تر می‌شود. بدترین حالت: سقفِ backoff + یک‌چهارمِ آن (حدود ۱۹ دقیقه).
 - **`ProbeBackoff`:** پس‌روی نمایی با سقف (`MaximumExponent = 8`). probeای که مدام می‌شکند، به‌جای کوبیدن به هدف، فاصله‌اش را زیاد می‌کند — این همان چیزی است که زنجیره‌ی شکست `/health` را قطع می‌کند.
 - **`HostResilience`:** global exception handler؛ هیچ استثنایی در یک حلقه‌ی پس‌زمینه host را نمی‌کُشد.
 - **`MonitoredBackgroundService`:** probe غیرفعال یا بدون URL یک‌بار park می‌شود (نه در هر تکرار)، و `StopAsync` با grace token محدود می‌شود.
@@ -330,11 +335,33 @@ FROM sys.database_files;
 | `ConfigStore.UpsertProjectAsync` health targetها را نمی‌نوشت | پروژه‌ای که از مرورگر ساخته می‌شد **هیچ targetی نداشت** و `/health` آن خالی می‌ماند — یعنی معیار پذیرش فاز ۳ نقض می‌شد | حالا هر targetی که پروژه با خود دارد نوشته می‌شود؛ targetهای غایب دست‌نخورده می‌مانند |
 | `ProjectConfig.NameFromConnectionString` فقط `Database=` را می‌شناخت | connection string با `Initial Catalog=` (شکل متداول در ابزارهای مایکروسافت) نام پروژه را اشتباه استخراج می‌کرد | هر دو شکل پذیرفته می‌شود |
 
-### ۱۶.۶ تأیید
+### ۱۶.۶ پنل ادمین: از رشته‌ی C# به Razor Page
 
-**۲۲۴ تست، سبز روی ubuntu-latest و windows-latest** — `Passed! - Failed: 0, Passed: 224, Skipped: 0, Total: 224`.
+صفحه دیگر یک رشته داخل کد نیست:
 
-۱۷۹ مورد از فازهای ۱ تا ۴ است؛ ۴۵ مورد باقی‌مانده از `GrafanaDashboardTests` می‌آید که هر پنل و هر کوئری را جداگانه می‌سنجد.
+- `Pages/Admin/Index.cshtml` + `Pages/Shared/_AdminLayout.cshtml` + `Pages/Admin/IndexModel.cs`. هشت بخش، و ناوبری و عنوان‌ها از **یک لیست** ساخته می‌شوند (`IndexModel.Sections`) تا واژه‌ها دو جا نوشته نشوند.
+- assetها: `wwwroot/admin/admin.css` و `wwwroot/admin/admin.js` — هر دو در گیت، و SDK پروژه‌ی وب خودشان را منتشر می‌کند.
+- **بک‌اند دست‌نخورده:** `MapAdminPanel()` همان `/admin/api/*` است؛ فقط لایه‌ی نمایش جابه‌جا شد.
+- `Admin/AdminPage.cs` که صفحه را رشته می‌ساخت حذف شد.
+- در CI صفحه در jsdom رندر و کلیک می‌شود (`tools/check-admin-page.mjs`)، چون یک خطای سینتکس در JS یک صفحه‌ی سفید می‌دهد در حالی که همه‌ی تست‌های .NET سبز هستند.
+
+باگ‌هایی که در این مسیر پیدا و رفع شدند:
+
+| باگ | اثر | رفع |
+|---|---|---|
+| `admin.js` در دو بخش نام‌های PascalCase می‌خواند ولی API camelCase می‌فرستاد | فیلدها خالی رندر می‌شدند و **ذخیره یک تنظیم سالم را با مقدار خالی بازنویسی می‌کرد** | نام‌ها اصلاح شد + چک رگرسیون در `check-admin-page.mjs` |
+| `WriteAuditAsync(actor, action, null)` | ستون NOT NULL بود؛ insert **بعد از** انجامِ تغییر می‌شکست → اپراتور می‌شنید «رمز عوض نشد» در حالی که عوض شده بود | `detail ?? string.Empty` + تست رگرسیون |
+| host تست سرویس‌هایی را ثبت نمی‌کرد که endpointها پارامتر می‌گیرند | پارامترِ حل‌نشده در minimal API به‌جای خطا **از request body** خوانده می‌شود؛ GET body ندارد → endpoint ساخته نمی‌شد و host بالا نمی‌آمد | ثبت `MonitoringState`، `ProjectSupervisor`، `ProbeHttpClient` و `AddHttpClient()` |
+| صفحه‌ی Razor در host تست کشف نمی‌شد | application parts از نام assembly ورودی ساخته می‌شوند و زیر `dotnet test` آن نامِ test host است → `/admin` = ۴۰۴ با بدنه‌ی خالی | `AddApplicationPart(typeof(AdminEndpoints).Assembly)` |
+| دو تستِ «این مسیر دو بار match نشود» با ۴۰۴ سبز می‌شدند | تستِ توخالی: ۴۰۴ هم شکایتی ندارد، پس «نبودِ جواب» را به‌عنوان پاس قبول می‌کرد | هر دو حالا جواب را استدلال می‌کنند و host تست `UseDeveloperExceptionPage` دارد |
+
+### ۱۶.۷ تأیید
+
+**۲۴۰ تست، سبز** — `Passed! - Failed: 0, Passed: 240, Skipped: 0, Total: 240`.
+
+۲۳۷ مورد از قبل بود (۱۷۹ از فازهای ۱ تا ۴، ۴۵ از `GrafanaDashboardTests`، و بقیه از تست‌های مسیرِ پنل، `FaultLog` و `SecretScrubber`)؛ سه موردِ آخر بودجه‌ی watchdog هستند (`ProbeControlTests`). اجرای `full` همان مجموعه را روی **ubuntu و windows** می‌گیرد و publish هم می‌سازد؛ بررسیِ رندرِ صفحه روی یکی از دو runner اجرا می‌شود چون نتیجه‌اش به سیستم‌عامل وابسته نیست.
+
+هیچ هشداری در build باقی نمانده است: `ConfigStoreTests` که با `.GetAwaiter().GetResult()` نوشته شده بود به `IAsyncLifetime` + `await` رفت و ۱۵ هشدار `xUnit1031` از بین رفت.
 
 علاوه بر پروژه‌ی تست #، دو بررسی خودکار دیگر در CI اجرا می‌شوند:
 
