@@ -5,7 +5,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Web.Monitoring.Admin;
 using Web.Monitoring.Configuration;
+using Web.Monitoring.Http;
 using Web.Monitoring.Security;
+using Web.Monitoring.Services;
 
 namespace Web.Monitoring.Tests;
 
@@ -81,10 +83,23 @@ public class AdminRouteTests : IAsyncLifetime
             sp.GetRequiredService<ILogger<ProjectRegistry>>()));
 
         builder.Services.AddSingleton<AdminAuthService>();
+
+        // The panel's endpoints take the supervisor and the probe state as parameters. A parameter
+        // the container cannot resolve as a service is not an error at registration time: it is
+        // read from the request body instead, and a GET does not allow a body — so the route fails
+        // to build and the host never starts. The application registers all of these; a test host
+        // that leaves them out reproduces a failure that looks nothing like a missing service.
+        builder.Services.AddHttpClient();
+        builder.Services.AddSingleton<MonitoringState>();
+        builder.Services.AddSingleton<ProbeHttpClient>();
+        builder.Services.AddSingleton<ProjectSupervisor>();
+
         builder.Services.AddRazorPages();
 
-        // The page's pipeline needs the authorization services, and the host resolves them while
-        // it starts. Without this the tests would fail before a single request was made.
+        // Razor Pages brings the authorization services with it. Registered here as well so that
+        // the pipeline's dependency is stated in this file rather than inherited from a call two
+        // lines above — the reason is not that the host otherwise fails to start, which is what
+        // an earlier reading of a failure claimed.
         builder.Services.AddAuthorization();
 
         try
