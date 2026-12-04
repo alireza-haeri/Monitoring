@@ -196,9 +196,14 @@ public sealed class ConfigStore
     }
 
     /// <summary>
-    /// Inserts the project when it is new and replaces it when it is not. Health targets are
-    /// left alone: they have their own methods, and a project edit must not silently delete the
-    /// targets the operator configured last week.
+    /// Inserts the project when it is new and replaces it when it is not, and stores every health
+    /// target the project came with.
+    /// <para>
+    /// Targets that arrive are written; targets that do not arrive are left alone. A project edit
+    /// must never delete a target the operator configured last week, so removing one is a separate
+    /// call - but a project saved together with its targets keeps them, because a caller that
+    /// handed them over meant for them to be stored.
+    /// </para>
     /// </summary>
     public async Task UpsertProjectAsync(ProjectConfig project, CancellationToken cancellationToken = default)
     {
@@ -238,6 +243,11 @@ public sealed class ConfigStore
         Add(command, "@compaction", ConfigJson.Write(project.Compaction));
         Add(command, "@now", Now());
         await command.ExecuteNonQueryAsync(cancellationToken);
+
+        foreach (var target in project.HealthTargets)
+        {
+            await WriteTargetAsync(connection, project.Name, target, cancellationToken);
+        }
 
         await BumpAsync(connection, cancellationToken);
     }
