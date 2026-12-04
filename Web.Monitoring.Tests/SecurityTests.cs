@@ -305,6 +305,10 @@ public class SecurityTests
 
             Store = new ConfigStore(_path, NullLogger<ConfigStore>.Instance);
 
+            // Without this the file exists but holds no tables, and the first account insert
+            // fails with "no such table" - a fixture bug, not a product one.
+            Store.InitialiseAsync().GetAwaiter().GetResult();
+
             Registry = new ProjectRegistry(
                 Store,
                 Options.Create(new MonitoringOptions()),

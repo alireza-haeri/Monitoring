@@ -233,7 +233,11 @@ public class ProbeControlTests
         var rule = Assert.Single(loaded.Rules);
         Assert.Equal(new[] { 5, 60, 1440 }, rule.Levels.Select(level => level.BucketMinutes).ToArray());
         Assert.Equal(new[] { 14, 90, 365 }, rule.Levels.Select(level => level.RetentionDays).ToArray());
-        Assert.True(loaded.EffectiveRules.Count > 1);
+
+        // One configured rule replaces the built-in defaults rather than sitting on top of them:
+        // a rule appended to a list of nine stale ones would silently never fire for the names it
+        // was written for.
+        Assert.Same(loaded.Rules, loaded.EffectiveRules);
     }
 
     [Fact]

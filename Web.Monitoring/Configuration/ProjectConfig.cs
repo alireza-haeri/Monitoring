@@ -107,7 +107,12 @@ public sealed class ProjectConfig
                 continue;
             }
 
-            if (!part[..separator].Trim().Equals("Database", StringComparison.OrdinalIgnoreCase))
+            // "Database" and "Initial Catalog" are the same setting under two names, and both are
+            // in the wild: a project named after whichever one the operator happened to write is
+            // still named after its database.
+            var key = part[..separator].Trim();
+            if (!key.Equals("Database", StringComparison.OrdinalIgnoreCase)
+                && !key.Equals("Initial Catalog", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }

@@ -161,9 +161,13 @@ public sealed class ProjectRegistryTests : IDisposable
 
         // Both projects have a target called "api", and their loops must be different instances:
         // the key carries the project, so neither stops the other.
-        Assert.Contains("health:monitoring/api", keys);
-        Assert.Contains("health:beta/api", keys);
-        Assert.Contains("metric:beta", keys);
+        Assert.Equivalent(
+            new[]
+            {
+                "metric:monitoring", "health:monitoring/api", "health:monitoring/panel",
+                "metric:beta", "health:beta/api"
+            },
+            keys);
     }
 
     [Fact]

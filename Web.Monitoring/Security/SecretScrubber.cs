@@ -53,7 +53,11 @@ public static class SecretScrubber
             }
         }
 
-        return string.Join(';', parts);
+        // The trailing separator is kept: a scrubbed value that is paste-able back into a
+        // configuration field is worth more than one that has been quietly reformatted.
+        var scrubbed = string.Join(';', parts);
+
+        return connectionString.TrimEnd().EndsWith(';', StringComparison.Ordinal) ? scrubbed + ";" : scrubbed;
     }
 
     /// <summary>True when the value still carries something that looks like a password.</summary>
