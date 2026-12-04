@@ -23,10 +23,11 @@ builder.Services.Configure<AdminOptions>(builder.Configuration.GetSection(AdminO
 // projects would mean two deployments of one thing.
 builder.Services.AddRazorPages();
 
-// The Razor Pages pipeline puts an authorization middleware in front of every page, and that
-// middleware is constructed from the service collection when the host starts. Nothing else here
-// registers it, so without this line the host does not start at all - which is a worse failure
-// than a broken page, because it takes the probes down with it.
+// The Razor Pages pipeline puts an authorization middleware in front of every page. AddRazorPages
+// registers the services that middleware is built from, so this line is a statement rather than a
+// requirement - and a deliberate one: the panel is the only thing in this application that decides
+// who may change a setting, and that dependency should not be an accident of a call two lines
+// above it.
 builder.Services.AddAuthorization();
 
 // The request timeout comes from configuration, so the client itself must not impose a second,

@@ -94,7 +94,16 @@ public class AdminRouteTests : IAsyncLifetime
         builder.Services.AddSingleton<ProbeHttpClient>();
         builder.Services.AddSingleton<ProjectSupervisor>();
 
-        builder.Services.AddRazorPages();
+        // A Razor Page is found through application parts, and the parts an application is given
+        // for free are discovered from IWebHostEnvironment.ApplicationName — the entry assembly's
+        // name. Under `dotnet test` that name belongs to the test host, so the page is in
+        // Web.Monitoring.dll and invisible to the router: /admin answers 404 with an empty body
+        // while every endpoint route in the same assembly works. Naming the assembly here is
+        // exactly what the application gets from its own name, and it is the one thing this host
+        // cannot inherit.
+        builder.Services
+            .AddRazorPages()
+            .AddApplicationPart(typeof(AdminEndpoints).Assembly);
 
         // Razor Pages brings the authorization services with it. Registered here as well so that
         // the pipeline's dependency is stated in this file rather than inherited from a call two
@@ -105,6 +114,12 @@ public class AdminRouteTests : IAsyncLifetime
         try
         {
             _app = builder.Build();
+
+            // Everything below is checked from outside the host, so a failure that has no answer
+            // has nothing to report: an ambiguous route or a page that cannot render leaves the
+            // connection closed and the body empty, which is indistinguishable from a page that
+            // drew nothing. The exception report is what turns those into a sentence.
+            _app.UseDeveloperExceptionPage();
 
             // The page and its data are mapped separately, which is the arrangement these tests
             // exist to check: one of them answering /admin twice is the failure that took the
@@ -182,20 +197,37 @@ public class AdminRouteTests : IAsyncLifetime
     }
 
     /// <summary>
-    /// Whatever the server said about this request. An ambiguous route is reported by the routing
-    /// middleware before a handler is reached, so the two failures are told apart by the text.
+    /// Whatever the server said about this request, as one string for the assertions below.
+    /// <para>
+    /// An ambiguous route is refused by the routing middleware before a handler is reached, so it
+    /// is told apart from a broken handler by the text of the answer rather than by its status.
+    /// </para>
     /// </summary>
-    private async Task<string> DescribeAsync(string path)
+    private async Task<(int Status, string Body)> DescribeAsync(string path)
     {
         try
         {
             var response = await _client.GetAsync(path);
-            return await response.Content.ReadAsStringAsync();
+            return ((int)response.StatusCode, await response.Content.ReadAsStringAsync());
         }
         catch (HttpRequestException exception)
         {
-            return exception.Message;
+            // The server closed the connection instead of answering. That is a failure too, and
+            // naming it keeps the assertion message about the request rather than about the
+            // exception the test client threw.
+            return (0, exception.Message);
         }
+    }
+
+    /// <summary>
+    /// The first part of an answer, long enough to recognise and short enough to read. A page that
+    /// fails to render can answer with the whole of an exception report, and a test message that
+    /// buries its own sentence under it is worse than one with no body at all.
+    /// </summary>
+    private static string Shorten(string body)
+    {
+        var trimmed = body.Trim();
+        return trimmed.Length <= 400 ? trimmed : trimmed[..400] + "…";
     }
 
     [Theory]
@@ -203,10 +235,17 @@ public class AdminRouteTests : IAsyncLifetime
     [InlineData("/admin/")]
     public async Task ThePanelAnswersOneEndpointWhicheverWayTheSlashIsWritten(string path)
     {
-        var body = await DescribeAsync(path);
+        var (status, body) = await DescribeAsync(path);
 
         Assert.DoesNotContain("matched multiple endpoints", body, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("AmbiguousMatchException", body, StringComparison.OrdinalIgnoreCase);
+
+        // Neither of those holds for a 404 either, and a 404 is the panel being unreachable — the
+        // failure this file exists to catch, arriving wearing the clothes of a pass. The page must
+        // answer, not merely fail to complain.
+        Assert.True(
+            status is >= 200 and < 300,
+            $"{path} answered {status} instead of the page. {Shorten(body)}");
     }
 
     [Theory]
@@ -214,10 +253,18 @@ public class AdminRouteTests : IAsyncLifetime
     [InlineData("/admin/api/state/")]
     public async Task ThePanelApiAlsoResolvesOneEndpoint(string path)
     {
-        var body = await DescribeAsync(path);
+        var (status, body) = await DescribeAsync(path);
 
         Assert.DoesNotContain("matched multiple endpoints", body, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("AmbiguousMatchException", body, StringComparison.OrdinalIgnoreCase);
+
+        // Not a success: the endpoint asks for a session and this client has none, so 401 is the
+        // expected answer. What must not happen is 404 or 405, which say the route was never
+        // mapped or does not accept a GET — routing failed, and the sign-in check was never
+        // reached.
+        Assert.False(
+            status is 404 or 405,
+            $"{path} answered {status}, so no endpoint resolved to it. {Shorten(body)}");
     }
 
     [Fact]
