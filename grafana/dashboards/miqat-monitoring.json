@@ -41,7 +41,7 @@
             "spec": {
               "format": "table",
               "rawQuery": true,
-              "rawSql": "-- Marks every restart on every panel: the uptime gauge only falls when a new\n-- process starts reporting. Every counter on this dashboard resets with it.\nWITH samples AS (\n    SELECT\n        CollectedAtUtc,\n        [Value],\n        LAG([Value]) OVER (ORDER BY CollectedAtUtc) AS previous_value\n    FROM dbo.MetricSamples\n    WHERE MetricName = 'miqat_uptime_seconds'\n      AND $__timeFilter(CollectedAtUtc)\n)\nSELECT\n    CollectedAtUtc AS time,\n    'Miqat API restarted' AS text\nFROM samples\nWHERE previous_value IS NOT NULL\n  AND [Value] < previous_value\nORDER BY 1",
+              "rawSql": "-- Marks every restart on every panel: the uptime gauge only falls when a new\n-- process starts reporting. Every counter on this dashboard resets with it.\n-- One hour of rollups rather than raw rows: the gauge is kept raw for one hour, so over any\n-- wider range the export marked only the most recent restart and looked as though the others\n-- had never happened.\nSELECT\n    BucketStartUtc AS time,\n    'Miqat API restarted' AS text\nFROM dbo.MetricRollups\nWHERE MetricName = 'miqat_uptime_seconds'\n  AND BucketMinutes = 60\n  AND $__timeFilter(BucketStartUtc)\n  AND ValueLast < ValueFirst\nORDER BY 1",
               "refId": "Anno1"
             },
             "version": "v0"
@@ -621,7 +621,7 @@
                       "spec": {
                         "format": "table",
                         "rawQuery": true,
-                        "rawSql": "-- The middle of the distribution: what a typical request costs. The average is in the\n-- table below it; the two together are what a user actually experiences.\nWITH growth AS (\n    SELECT\n        TRY_CAST(JSON_VALUE(Labels, '$.le') AS FLOAT) AS upper_bound,\n        [Value],\n        LAG([Value]) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_value\n    FROM dbo.MetricSamples\n    WHERE MetricName = 'miqat_http_request_duration_seconds_bucket'\n      AND $__timeFilter(CollectedAtUtc)\n), buckets AS (\n    SELECT\n        upper_bound,\n        SUM(CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END) AS observations\n    FROM growth\n    WHERE previous_value IS NOT NULL\n    GROUP BY upper_bound\n), total AS (\n    SELECT NULLIF(SUM(observations), 0) AS all_observations FROM buckets WHERE upper_bound IS NULL\n)\nSELECT CAST((\n    SELECT TOP (1) upper_bound\n    FROM buckets, total\n    WHERE buckets.upper_bound IS NOT NULL\n      AND buckets.observations >= 0.5 * total.all_observations\n    ORDER BY buckets.upper_bound\n) AS FLOAT) AS value"
+                        "rawSql": "-- The middle of the distribution: what a typical request costs. The average is in the\n-- table below it; the two together are what a user actually experiences.\n-- Read from dbo.MetricRollups at one hour. The raw bucket rows are kept for 24 hours by the\n-- catch-all rule and for six hours by the *_db_* rule, so a percentile over a wider range was\n-- computed from whatever had survived rather than from the range. The rollup layer keeps the\n-- same series for 30 days here and 60 for the database, and it has already differenced each\n-- counter, so there is no window function below.\n--\n-- The +Inf bucket is picked by its text rather than by a failed cast. TRY_CAST('+Inf' AS FLOAT)\n-- does return NULL on SQL Server, and the export relied on that to find the population, but a\n-- panel whose correctness rests on a conversion refusing to succeed is one upgrade away from\n-- silently returning nothing.\n--\n-- When the quantile falls above the largest finite bucket there is no number to report and\n-- this returns no data at all. That is the honest answer, not a broken panel: the buckets say\n-- the request was slower than the last boundary, and no boundary in between exists to name.\nWITH growth AS (\n    SELECT\n        JSON_VALUE(Labels, '$.le') AS le_text,\n        CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta\n    FROM dbo.MetricRollups\n    WHERE MetricName = 'miqat_http_request_duration_seconds_bucket'\n      AND BucketMinutes = 60\n      AND $__timeFilter(BucketStartUtc)\n), buckets AS (\n    SELECT\n        le_text,\n        TRY_CAST(le_text AS FLOAT) AS upper_bound,\n        SUM(delta) AS observations\n    FROM growth\n    GROUP BY le_text, TRY_CAST(le_text AS FLOAT)\n), total AS (\n    SELECT NULLIF(SUM(observations), 0) AS all_observations\n    FROM buckets\n    WHERE le_text = '+Inf'\n)\nSELECT CAST((\n    SELECT TOP (1) upper_bound\n    FROM buckets, total\n    WHERE upper_bound IS NOT NULL\n      AND observations >= 0.5 * total.all_observations\n    ORDER BY upper_bound\n) AS FLOAT) AS value"
                       },
                       "version": "v0"
                     },
@@ -706,7 +706,7 @@
                       "spec": {
                         "format": "table",
                         "rawQuery": true,
-                        "rawSql": "-- The tail the budget is written against. A p95 far above p50 is a handful of slow\n-- requests, which is a different bug from everything being slow.\nWITH growth AS (\n    SELECT\n        TRY_CAST(JSON_VALUE(Labels, '$.le') AS FLOAT) AS upper_bound,\n        [Value],\n        LAG([Value]) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_value\n    FROM dbo.MetricSamples\n    WHERE MetricName = 'miqat_http_request_duration_seconds_bucket'\n      AND $__timeFilter(CollectedAtUtc)\n), buckets AS (\n    SELECT\n        upper_bound,\n        SUM(CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END) AS observations\n    FROM growth\n    WHERE previous_value IS NOT NULL\n    GROUP BY upper_bound\n), total AS (\n    SELECT NULLIF(SUM(observations), 0) AS all_observations FROM buckets WHERE upper_bound IS NULL\n)\nSELECT CAST((\n    SELECT TOP (1) upper_bound\n    FROM buckets, total\n    WHERE buckets.upper_bound IS NOT NULL\n      AND buckets.observations >= 0.95 * total.all_observations\n    ORDER BY buckets.upper_bound\n) AS FLOAT) AS value"
+                        "rawSql": "-- The tail the budget is written against. A p95 far above p50 is a handful of slow\n-- requests, which is a different bug from everything being slow.\n-- Read from dbo.MetricRollups at one hour. The raw bucket rows are kept for 24 hours by the\n-- catch-all rule and for six hours by the *_db_* rule, so a percentile over a wider range was\n-- computed from whatever had survived rather than from the range. The rollup layer keeps the\n-- same series for 30 days here and 60 for the database, and it has already differenced each\n-- counter, so there is no window function below.\n--\n-- The +Inf bucket is picked by its text rather than by a failed cast. TRY_CAST('+Inf' AS FLOAT)\n-- does return NULL on SQL Server, and the export relied on that to find the population, but a\n-- panel whose correctness rests on a conversion refusing to succeed is one upgrade away from\n-- silently returning nothing.\n--\n-- When the quantile falls above the largest finite bucket there is no number to report and\n-- this returns no data at all. That is the honest answer, not a broken panel: the buckets say\n-- the request was slower than the last boundary, and no boundary in between exists to name.\nWITH growth AS (\n    SELECT\n        JSON_VALUE(Labels, '$.le') AS le_text,\n        CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta\n    FROM dbo.MetricRollups\n    WHERE MetricName = 'miqat_http_request_duration_seconds_bucket'\n      AND BucketMinutes = 60\n      AND $__timeFilter(BucketStartUtc)\n), buckets AS (\n    SELECT\n        le_text,\n        TRY_CAST(le_text AS FLOAT) AS upper_bound,\n        SUM(delta) AS observations\n    FROM growth\n    GROUP BY le_text, TRY_CAST(le_text AS FLOAT)\n), total AS (\n    SELECT NULLIF(SUM(observations), 0) AS all_observations\n    FROM buckets\n    WHERE le_text = '+Inf'\n)\nSELECT CAST((\n    SELECT TOP (1) upper_bound\n    FROM buckets, total\n    WHERE upper_bound IS NOT NULL\n      AND observations >= 0.95 * total.all_observations\n    ORDER BY upper_bound\n) AS FLOAT) AS value"
                       },
                       "version": "v0"
                     },
@@ -795,7 +795,7 @@
                       "spec": {
                         "format": "table",
                         "rawQuery": true,
-                        "rawSql": "-- The worst 1%. If this is close to p95 the shape is uniform; a long way apart means a\n-- few pathological requests, and the bucketed boundaries say how pathological.\nWITH growth AS (\n    SELECT\n        TRY_CAST(JSON_VALUE(Labels, '$.le') AS FLOAT) AS upper_bound,\n        [Value],\n        LAG([Value]) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_value\n    FROM dbo.MetricSamples\n    WHERE MetricName = 'miqat_http_request_duration_seconds_bucket'\n      AND $__timeFilter(CollectedAtUtc)\n), buckets AS (\n    SELECT\n        upper_bound,\n        SUM(CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END) AS observations\n    FROM growth\n    WHERE previous_value IS NOT NULL\n    GROUP BY upper_bound\n), total AS (\n    SELECT NULLIF(SUM(observations), 0) AS all_observations FROM buckets WHERE upper_bound IS NULL\n)\nSELECT CAST((\n    SELECT TOP (1) upper_bound\n    FROM buckets, total\n    WHERE buckets.upper_bound IS NOT NULL\n      AND buckets.observations >= 0.99 * total.all_observations\n    ORDER BY buckets.upper_bound\n) AS FLOAT) AS value"
+                        "rawSql": "-- The worst 1%. If this is close to p95 the shape is uniform; a long way apart means a\n-- few pathological requests, and the bucketed boundaries say how pathological.\n-- Read from dbo.MetricRollups at one hour. The raw bucket rows are kept for 24 hours by the\n-- catch-all rule and for six hours by the *_db_* rule, so a percentile over a wider range was\n-- computed from whatever had survived rather than from the range. The rollup layer keeps the\n-- same series for 30 days here and 60 for the database, and it has already differenced each\n-- counter, so there is no window function below.\n--\n-- The +Inf bucket is picked by its text rather than by a failed cast. TRY_CAST('+Inf' AS FLOAT)\n-- does return NULL on SQL Server, and the export relied on that to find the population, but a\n-- panel whose correctness rests on a conversion refusing to succeed is one upgrade away from\n-- silently returning nothing.\n--\n-- When the quantile falls above the largest finite bucket there is no number to report and\n-- this returns no data at all. That is the honest answer, not a broken panel: the buckets say\n-- the request was slower than the last boundary, and no boundary in between exists to name.\nWITH growth AS (\n    SELECT\n        JSON_VALUE(Labels, '$.le') AS le_text,\n        CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta\n    FROM dbo.MetricRollups\n    WHERE MetricName = 'miqat_http_request_duration_seconds_bucket'\n      AND BucketMinutes = 60\n      AND $__timeFilter(BucketStartUtc)\n), buckets AS (\n    SELECT\n        le_text,\n        TRY_CAST(le_text AS FLOAT) AS upper_bound,\n        SUM(delta) AS observations\n    FROM growth\n    GROUP BY le_text, TRY_CAST(le_text AS FLOAT)\n), total AS (\n    SELECT NULLIF(SUM(observations), 0) AS all_observations\n    FROM buckets\n    WHERE le_text = '+Inf'\n)\nSELECT CAST((\n    SELECT TOP (1) upper_bound\n    FROM buckets, total\n    WHERE upper_bound IS NOT NULL\n      AND observations >= 0.99 * total.all_observations\n    ORDER BY upper_bound\n) AS FLOAT) AS value"
                       },
                       "version": "v0"
                     },
@@ -896,7 +896,7 @@
               "transformations": []
             }
           },
-          "description": "Mean seconds per request over the range. If this sits near p95 rather than p50, the mean is being pulled by slow requests and is not a number to plan on.",
+          "description": "Mean seconds per request over the range, from histogram growth. Kept beside the quantiles on purpose: a mean that disagrees with its own p50 is a heavy tail. Coloured on the same seconds scale as the p95 and p99 above it, which the export left with a single step and therefore no colour at all.",
           "id": 17,
           "links": [],
           "title": "Average response time",
@@ -914,8 +914,16 @@
                     "mode": "absolute",
                     "steps": [
                       {
-                        "color": "text",
+                        "color": "green",
                         "value": 0
+                      },
+                      {
+                        "color": "orange",
+                        "value": 1
+                      },
+                      {
+                        "color": "red",
+                        "value": 5
                       }
                     ]
                   },
@@ -1231,7 +1239,7 @@
                       "spec": {
                         "format": "table",
                         "rawQuery": true,
-                        "rawSql": "-- Share of health checks that were Healthy over the range, per site. Degraded counts\n-- as time not served: the API answered, but with a 503 for whoever was watching.\nSELECT\n    CAST(100.0 * SUM(CASE WHEN Status = 'Healthy' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0) AS FLOAT) AS value\nFROM dbo.HealthChecks\nWHERE $__timeFilter(CheckedAtUtc)"
+                        "rawSql": "-- Share of health checks that were Healthy over the range, per site. Degraded counts\n-- as time not served: the API answered, but with a 503 for whoever was watching.\nSELECT\n    CAST(100.0 * SUM(CASE WHEN Status = 'Healthy' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0) AS FLOAT) AS value\nFROM dbo.HealthChecks\nWHERE $__timeFilter(CheckedAtUtc)\n  AND Target = ${target:sqlstring}"
                       },
                       "version": "v0"
                     },
@@ -1243,7 +1251,7 @@
               "transformations": []
             }
           },
-          "description": "Healthy checks over all checks in the range, as a percentage. Read it with the timeline below: 99% with one long outage and 99% with a hundred blips are different lives, and the shape says which.",
+          "description": "Share of the selected site's health checks that were Healthy over the range. Degraded counts as time not served: the API answered, but with a 503 for whoever was watching. This follows the Site selector above; the table beside it deliberately does not, because comparing sites is the reason it exists.",
           "id": 2,
           "links": [],
           "title": "Availability (range)",
@@ -1322,7 +1330,7 @@
                       "spec": {
                         "format": "time_series",
                         "rawQuery": true,
-                        "rawSql": "-- Round trips to SQL Server per minute, split by verb. The shape of the load: reads\n-- (SELECT) against writes (INSERT/UPDATE/MERGE) against stored work (EXEC).\nWITH samples AS (\n    SELECT\n        CollectedAtUtc,\n        [Value],\n        JSON_VALUE(Labels, '$.kind') AS series_name,\n        LAG([Value]) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_value,\n        LAG(CollectedAtUtc) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_at\n    FROM dbo.MetricSamples\n    WHERE MetricName = 'miqat_db_commands_total'\n      AND $__timeFilter(CollectedAtUtc)\n)\nSELECT\n    $__timeGroupAlias(CollectedAtUtc, $__interval),\n    series_name AS metric,\n    CAST(SUM(CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END) * 60000.0\n         / $__interval_ms AS FLOAT) AS value\nFROM samples\nWHERE previous_value IS NOT NULL\nGROUP BY $__timeGroup(CollectedAtUtc, $__interval), series_name\nORDER BY 1"
+                        "rawSql": "-- Round trips to SQL Server per minute, split by verb. The shape of the load: reads\n-- (SELECT) against writes (INSERT/UPDATE/MERGE) against stored work (EXEC).\n-- Read from dbo.MetricRollups at one hour: the raw rows for this metric are kept for six hours\n-- by the *_db_* rule, so over a day this panel used to show six hours and be quiet about it.\n-- Each rollup row is one hour, so the per-minute rate is its growth divided by 60, averaged\n-- over however many rows land in one point of the chart.\nWITH growth AS (\n    SELECT\n        BucketStartUtc,\n        JSON_VALUE(Labels, '$.kind') AS series_name,\n        CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta\n    FROM dbo.MetricRollups\n    WHERE MetricName = 'miqat_db_commands_total'\n      AND BucketMinutes = 60\n      AND $__timeFilter(BucketStartUtc)\n)\nSELECT\n    $__timeGroupAlias(BucketStartUtc, $__interval),\n    series_name AS metric,\n    CAST(SUM(delta) / (COUNT(*) * 60.0) AS FLOAT) AS value\nFROM growth\nGROUP BY $__timeGroup(BucketStartUtc, $__interval), series_name\nORDER BY 1"
                       },
                       "version": "v0"
                     },
@@ -1445,7 +1453,7 @@
                       "spec": {
                         "format": "time_series",
                         "rawQuery": true,
-                        "rawSql": "-- Failures by verb and exception type. A deadlock is broken out separately below,\n-- because it is a fact about concurrency rather than about one bad query.\nWITH samples AS (\n    SELECT\n        CollectedAtUtc,\n        [Value],\n        CONCAT(JSON_VALUE(Labels, '$.kind'), ' / ', JSON_VALUE(Labels, '$.type')) AS series_name,\n        LAG([Value]) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_value,\n        LAG(CollectedAtUtc) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_at\n    FROM dbo.MetricSamples\n    WHERE MetricName = 'miqat_db_failures_total'\n      AND $__timeFilter(CollectedAtUtc)\n)\nSELECT\n    $__timeGroupAlias(CollectedAtUtc, $__interval),\n    series_name AS metric,\n    CAST(SUM(CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END) * 60000.0\n         / $__interval_ms AS FLOAT) AS value\nFROM samples\nWHERE previous_value IS NOT NULL\nGROUP BY $__timeGroup(CollectedAtUtc, $__interval), series_name\nORDER BY 1"
+                        "rawSql": "-- Failures by verb and exception type. A deadlock is broken out separately below,\n-- because it is a fact about concurrency rather than about one bad query.\n-- Read from dbo.MetricRollups at one hour: the raw rows for this metric are kept for six hours\n-- by the *_db_* rule, so over a day this panel used to show six hours and be quiet about it.\n-- Each rollup row is one hour, so the per-minute rate is its growth divided by 60, averaged\n-- over however many rows land in one point of the chart.\nWITH growth AS (\n    SELECT\n        BucketStartUtc,\n        CONCAT(JSON_VALUE(Labels, '$.kind'), ' / ', JSON_VALUE(Labels, '$.type')) AS series_name,\n        CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta\n    FROM dbo.MetricRollups\n    WHERE MetricName = 'miqat_db_failures_total'\n      AND BucketMinutes = 60\n      AND $__timeFilter(BucketStartUtc)\n)\nSELECT\n    $__timeGroupAlias(BucketStartUtc, $__interval),\n    series_name AS metric,\n    CAST(SUM(delta) / (COUNT(*) * 60.0) AS FLOAT) AS value\nFROM growth\nGROUP BY $__timeGroup(BucketStartUtc, $__interval), series_name\nORDER BY 1"
                       },
                       "version": "v0"
                     },
@@ -1565,7 +1573,7 @@
                       "spec": {
                         "format": "time_series",
                         "rawQuery": true,
-                        "rawSql": "-- Mean seconds SQL Server spends per command, per verb. The API's own\n-- response time is mostly this chart plus the network.\nWITH samples AS (\n    SELECT\n        CollectedAtUtc,\n        MetricName,\n        JSON_VALUE(Labels, '$.kind') AS series_name,\n        [Value],\n        LAG([Value]) OVER (PARTITION BY MetricName, Labels ORDER BY CollectedAtUtc) AS previous_value\n    FROM dbo.MetricSamples\n    WHERE MetricName IN ('miqat_db_command_duration_seconds_sum', 'miqat_db_command_duration_seconds_count')\n      AND $__timeFilter(CollectedAtUtc)\n), rates AS (\n    SELECT\n        $__timeGroup(CollectedAtUtc, $__interval) AS bucket_at,\n        series_name,\n        SUM(CASE WHEN MetricName = 'miqat_db_command_duration_seconds_sum' AND [Value] >= previous_value\n                 THEN [Value] - previous_value ELSE 0 END) AS sum_growth,\n        SUM(CASE WHEN MetricName = 'miqat_db_command_duration_seconds_count' AND [Value] >= previous_value\n                 THEN [Value] - previous_value ELSE 0 END) AS count_growth\n    FROM samples\n    WHERE previous_value IS NOT NULL\n    GROUP BY $__timeGroup(CollectedAtUtc, $__interval), series_name\n)\nSELECT\n    bucket_at AS time,\n    series_name AS metric,\n    CAST(sum_growth / NULLIF(count_growth, 0) AS FLOAT) AS value\nFROM rates\nORDER BY 1"
+                        "rawSql": "-- Mean seconds SQL Server spends per command, per verb. The API's own\n-- response time is mostly this chart plus the network.\n-- A ratio, so the per-minute scaling above does not apply: sum growth over count growth is\n-- the mean regardless of how wide the bucket is.\nWITH growth AS (\n    SELECT\n        BucketStartUtc,\n        MetricName,\n        JSON_VALUE(Labels, '$.kind') AS series_name,\n        CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta\n    FROM dbo.MetricRollups\n    WHERE MetricName IN ('miqat_db_command_duration_seconds_sum', 'miqat_db_command_duration_seconds_count')\n      AND BucketMinutes = 60\n      AND $__timeFilter(BucketStartUtc)\n), rates AS (\n    SELECT\n        $__timeGroup(BucketStartUtc, $__interval) AS bucket_at,\n        series_name,\n        SUM(CASE WHEN MetricName = 'miqat_db_command_duration_seconds_sum' THEN delta ELSE 0 END) AS sum_growth,\n        SUM(CASE WHEN MetricName = 'miqat_db_command_duration_seconds_count' THEN delta ELSE 0 END) AS count_growth\n    FROM growth\n    GROUP BY $__timeGroup(BucketStartUtc, $__interval), series_name\n)\nSELECT\n    bucket_at AS time,\n    series_name AS metric,\n    CAST(sum_growth / NULLIF(count_growth, 0) AS FLOAT) AS value\nFROM rates\nORDER BY 1"
                       },
                       "version": "v0"
                     },
@@ -1685,7 +1693,7 @@
                       "spec": {
                         "format": "table",
                         "rawQuery": true,
-                        "rawSql": "-- The tail of database time. Slow queries sit here long before they move the average.\nWITH growth AS (\n    SELECT\n        TRY_CAST(JSON_VALUE(Labels, '$.le') AS FLOAT) AS upper_bound,\n        [Value],\n        LAG([Value]) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_value\n    FROM dbo.MetricSamples\n    WHERE MetricName = 'miqat_db_command_duration_seconds_bucket'\n      AND JSON_VALUE(Labels, '$.le') <> '+Inf'\n      AND $__timeFilter(CollectedAtUtc)\n      AND JSON_VALUE(Labels, '$.le') IS NOT NULL\n), buckets AS (\n    SELECT\n        upper_bound,\n        SUM(CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END) AS observations\n    FROM growth\n    WHERE previous_value IS NOT NULL\n    GROUP BY upper_bound\n), total AS (\n    SELECT NULLIF(SUM(observations), 0) AS all_observations FROM buckets\n)\nSELECT CAST((\n    SELECT TOP (1) upper_bound\n    FROM buckets, total\n    WHERE buckets.upper_bound IS NOT NULL\n      AND (SELECT SUM(observations) FROM buckets AS inner_buckets\n           WHERE inner_buckets.upper_bound <= buckets.upper_bound) >= 0.95 * total.all_observations\n    ORDER BY buckets.upper_bound\n) AS FLOAT) AS value"
+                        "rawSql": "-- The tail of database time. Slow queries sit here long before they move the average.\n-- This panel used to compute the percentile from a second cumulative sum over values\n-- that were already cumulative, against a denominator that was the sum of those\n-- cumulative counts rather than the request count. Every result was too large.\n-- Read from dbo.MetricRollups at one hour. The raw bucket rows are kept for 24 hours by the\n-- catch-all rule and for six hours by the *_db_* rule, so a percentile over a wider range was\n-- computed from whatever had survived rather than from the range. The rollup layer keeps the\n-- same series for 30 days here and 60 for the database, and it has already differenced each\n-- counter, so there is no window function below.\n--\n-- The +Inf bucket is picked by its text rather than by a failed cast. TRY_CAST('+Inf' AS FLOAT)\n-- does return NULL on SQL Server, and the export relied on that to find the population, but a\n-- panel whose correctness rests on a conversion refusing to succeed is one upgrade away from\n-- silently returning nothing.\n--\n-- When the quantile falls above the largest finite bucket there is no number to report and\n-- this returns no data at all. That is the honest answer, not a broken panel: the buckets say\n-- the request was slower than the last boundary, and no boundary in between exists to name.\nWITH growth AS (\n    SELECT\n        JSON_VALUE(Labels, '$.le') AS le_text,\n        CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta\n    FROM dbo.MetricRollups\n    WHERE MetricName = 'miqat_db_command_duration_seconds_bucket'\n      AND BucketMinutes = 60\n      AND $__timeFilter(BucketStartUtc)\n), buckets AS (\n    SELECT\n        le_text,\n        TRY_CAST(le_text AS FLOAT) AS upper_bound,\n        SUM(delta) AS observations\n    FROM growth\n    GROUP BY le_text, TRY_CAST(le_text AS FLOAT)\n), total AS (\n    SELECT NULLIF(SUM(observations), 0) AS all_observations\n    FROM buckets\n    WHERE le_text = '+Inf'\n)\nSELECT CAST((\n    SELECT TOP (1) upper_bound\n    FROM buckets, total\n    WHERE upper_bound IS NOT NULL\n      AND observations >= 0.95 * total.all_observations\n    ORDER BY upper_bound\n) AS FLOAT) AS value"
                       },
                       "version": "v0"
                     },
@@ -1859,7 +1867,7 @@
                       "spec": {
                         "format": "table",
                         "rawQuery": true,
-                        "rawSql": "-- The whole vocabulary of command kinds in the range, with how each ended. This is\n-- the table to read when a line label above is not what you expected.\nWITH samples AS (\n    SELECT\n        CollectedAtUtc,\n        JSON_VALUE(Labels, '$.kind') AS kind,\n        [Value],\n        LAG([Value]) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_value\n    FROM dbo.MetricSamples\n    WHERE MetricName = 'miqat_db_commands_total'\n      AND $__timeFilter(CollectedAtUtc)\n), deltas AS (\n    SELECT\n        kind,\n        CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END AS delta\n    FROM samples\n    WHERE previous_value IS NOT NULL\n)\nSELECT\n    kind AS [Kind],\n    CAST(SUM(delta) AS FLOAT) AS [Commands]\nFROM deltas\nGROUP BY kind\nORDER BY [Commands] DESC"
+                        "rawSql": "-- The whole vocabulary of command kinds in the range, with how each ended. This is\n-- the table to read when a line label above is not what you expected.\nWITH growth AS (\n    SELECT\n        JSON_VALUE(Labels, '$.kind') AS kind,\n        CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta\n    FROM dbo.MetricRollups\n    WHERE MetricName = 'miqat_db_commands_total'\n      AND BucketMinutes = 60\n      AND $__timeFilter(BucketStartUtc)\n)\nSELECT\n    kind AS [Kind],\n    CAST(SUM(delta) AS FLOAT) AS [Commands]\nFROM growth\nGROUP BY kind\nORDER BY [Commands] DESC"
                       },
                       "version": "v0"
                     },
@@ -2577,10 +2585,6 @@
                       {
                         "color": "green",
                         "value": 0
-                      },
-                      {
-                        "color": "orange",
-                        "value": 1
                       }
                     ]
                   },
@@ -2662,10 +2666,6 @@
                       {
                         "color": "green",
                         "value": 0
-                      },
-                      {
-                        "color": "orange",
-                        "value": 1
                       }
                     ]
                   },
@@ -2747,10 +2747,6 @@
                       {
                         "color": "green",
                         "value": 0
-                      },
-                      {
-                        "color": "orange",
-                        "value": 1
                       }
                     ]
                   },
@@ -2832,10 +2828,6 @@
                       {
                         "color": "green",
                         "value": 0
-                      },
-                      {
-                        "color": "orange",
-                        "value": 1
                       }
                     ]
                   },
@@ -3148,7 +3140,7 @@
                       "spec": {
                         "format": "table",
                         "rawQuery": true,
-                        "rawSql": "-- How long ago the newest sample arrived. This is the panel to look at before\n-- believing any other panel: a collector that stopped writing leaves every chart\n-- above it looking calm. It therefore reads its own 24 hours rather than the\n-- selected range - a range of \"last 15 minutes\" with no samples would report the\n-- reassuring nothing instead of the problem.\nSELECT CAST(DATEDIFF(SECOND, MAX(CollectedAtUtc), SYSUTCDATETIME()) / 60.0 AS FLOAT) AS value\nFROM dbo.MetricSamples\nWHERE CollectedAtUtc > DATEADD(hour, -24, SYSUTCDATETIME())"
+                        "rawSql": "-- How long ago the newest sample arrived from either table. This is the panel to look at\n-- before believing any other panel: a collector that stopped writing leaves every chart above\n-- it looking calm. It therefore reads its own 24 hours rather than the selected range - a\n-- range of \"last 15 minutes\" with no samples would report the reassuring nothing instead of\n-- the problem.\n-- Both tables, because they are written by different collectors. A host with the metric scrape\n-- switched off and the health probes still running has a fresh HealthChecks row and an old\n-- MetricSamples row, and reading only the second one answers \"never\" about a monitor that is\n-- in fact working. Each inner MAX returns exactly one row, so the outer MAX picks the newer of\n-- the two without any grouping.\nSELECT CAST(DATEDIFF(SECOND,\n    (SELECT MAX(most_recent) FROM (\n        SELECT MAX(CollectedAtUtc) AS most_recent\n        FROM dbo.MetricSamples\n        WHERE CollectedAtUtc > DATEADD(hour, -24, SYSUTCDATETIME())\n        UNION ALL\n        SELECT MAX(CheckedAtUtc) AS most_recent\n        FROM dbo.HealthChecks\n        WHERE CheckedAtUtc > DATEADD(hour, -24, SYSUTCDATETIME())\n     ) AS per_table),\n    SYSUTCDATETIME()) / 60.0 AS FLOAT) AS value"
                       },
                       "version": "v0"
                     },
@@ -3389,10 +3381,6 @@
                       {
                         "color": "green",
                         "value": 0
-                      },
-                      {
-                        "color": "orange",
-                        "value": 1
                       }
                     ]
                   },
@@ -3474,10 +3462,6 @@
                       {
                         "color": "green",
                         "value": 0
-                      },
-                      {
-                        "color": "orange",
-                        "value": 1
                       }
                     ]
                   },
@@ -3559,10 +3543,6 @@
                       {
                         "color": "green",
                         "value": 0
-                      },
-                      {
-                        "color": "orange",
-                        "value": 1
                       }
                     ]
                   },
@@ -3644,10 +3624,6 @@
                       {
                         "color": "green",
                         "value": 0
-                      },
-                      {
-                        "color": "orange",
-                        "value": 1
                       }
                     ]
                   },
@@ -4155,7 +4131,7 @@
                       "spec": {
                         "format": "time_series",
                         "rawQuery": true,
-                        "rawSql": "-- Worst verdict per dependency per time bucket (numeric so the time_series format works):\n-- 0 Healthy, 1 Degraded, 2 Unhealthy, 3 Unreachable, 4 Unknown.\nWITH checks AS (\n    SELECT\n        $__timeGroup(h.CheckedAtUtc, $__interval) AS bucket_at,\n        CONCAT(h.Target COLLATE DATABASE_DEFAULT, ': ', e.[key] COLLATE DATABASE_DEFAULT) AS metric,\n        CASE JSON_VALUE(e.[value], '$.status')\n            WHEN 'Healthy' THEN 0 WHEN 'Degraded' THEN 1 WHEN 'Unhealthy' THEN 2\n            WHEN 'Unreachable' THEN 3 ELSE 4 END AS status_code\n    FROM dbo.HealthChecks AS h\n    CROSS APPLY OPENJSON(h.Payload, '$.entries') AS e\n    WHERE $__timeFilter(h.CheckedAtUtc)\n      AND h.Payload IS NOT NULL\n      AND ISJSON(h.Payload) = 1\n)\nSELECT bucket_at AS time, metric, CAST(MAX(status_code) AS FLOAT) AS value\nFROM checks\nGROUP BY bucket_at, metric\nORDER BY 1"
+                        "rawSql": "-- Worst verdict per dependency per time bucket (numeric so the time_series format works):\n-- 0 Healthy, 1 Degraded, 2 Unhealthy, 3 Unreachable, 4 Unknown.\nWITH checks AS (\n    SELECT\n        $__timeGroup(h.CheckedAtUtc, $__interval) AS bucket_at,\n        CONCAT(h.Target COLLATE DATABASE_DEFAULT, ': ', e.[key] COLLATE DATABASE_DEFAULT) AS metric,\n        CASE JSON_VALUE(e.[value], '$.status')\n            WHEN 'Healthy' THEN 0 WHEN 'Degraded' THEN 1 WHEN 'Unhealthy' THEN 2\n            WHEN 'Unreachable' THEN 3 ELSE 4 END AS status_code\n    FROM dbo.HealthChecks AS h\n    CROSS APPLY OPENJSON(h.Payload, '$.entries') AS e\n    WHERE $__timeFilter(h.CheckedAtUtc)\n      AND h.Target = ${target:sqlstring}\n      AND h.Payload IS NOT NULL\n      AND ISJSON(h.Payload) = 1\n)\nSELECT bucket_at AS time, metric, CAST(MAX(status_code) AS FLOAT) AS value\nFROM checks\nGROUP BY bucket_at, metric\nORDER BY 1"
                       },
                       "version": "v0"
                     },
@@ -5369,7 +5345,7 @@
                       "spec": {
                         "format": "time_series",
                         "rawQuery": true,
-                        "rawSql": "-- Process memory as a level, sampled once a minute. The two lines together say whether\n-- growth is the GC heap or native allocations - a difference that decides what to do.\nSELECT\n    $__timeGroupAlias(CollectedAtUtc, $__interval),\n    CASE MetricName WHEN 'miqat_process_working_set_bytes' THEN 'working set' ELSE 'managed heap' END AS metric,\n    CAST(AVG([Value]) AS FLOAT) AS value\nFROM dbo.MetricSamples\nWHERE MetricName IN ('miqat_process_working_set_bytes', 'miqat_process_managed_bytes')\n  AND $__timeFilter(CollectedAtUtc)\nGROUP BY $__timeGroup(CollectedAtUtc, $__interval), CASE MetricName WHEN 'miqat_process_working_set_bytes' THEN 'working set' ELSE 'managed heap' END\nORDER BY 1"
+                        "rawSql": "-- Process memory as a level, sampled once a minute. The two lines together say whether\n-- growth is the GC heap or native allocations - a difference that decides what to do.\n-- Read from dbo.MetricRollups at one hour. These gauges are kept raw for one hour only, so\n-- over any wider range the export showed a stub at the right edge and nothing else. The rollup\n-- layer keeps them for two days, and ValueAvg is the mean of the samples in each bucket, so\n-- averaging the buckets weights every hour equally rather than every sample equally.\nSELECT\n    $__timeGroupAlias(BucketStartUtc, $__interval),\n    CASE MetricName WHEN 'miqat_process_working_set_bytes' THEN 'working set' ELSE 'managed heap' END AS metric,\n    CAST(AVG(ValueAvg) AS FLOAT) AS value\nFROM dbo.MetricRollups\nWHERE MetricName IN ('miqat_process_working_set_bytes', 'miqat_process_managed_bytes')\n  AND BucketMinutes = 60\n  AND $__timeFilter(BucketStartUtc)\nGROUP BY $__timeGroup(BucketStartUtc, $__interval), CASE MetricName WHEN 'miqat_process_working_set_bytes' THEN 'working set' ELSE 'managed heap' END\nORDER BY 1"
                       },
                       "version": "v0"
                     },
@@ -5489,7 +5465,7 @@
                       "spec": {
                         "format": "time_series",
                         "rawQuery": true,
-                        "rawSql": "-- Two numbers that only ever matter when they climb. Handles growing without bound\n-- is a leak of sockets or files; threads growing is work piling up behind a lock.\nSELECT\n    $__timeGroupAlias(CollectedAtUtc, $__interval),\n    CASE MetricName WHEN 'miqat_process_threads' THEN 'threads' ELSE 'handles' END AS metric,\n    CAST(AVG([Value]) AS FLOAT) AS value\nFROM dbo.MetricSamples\nWHERE MetricName IN ('miqat_process_threads', 'miqat_process_handles')\n  AND $__timeFilter(CollectedAtUtc)\nGROUP BY $__timeGroup(CollectedAtUtc, $__interval), CASE MetricName WHEN 'miqat_process_threads' THEN 'threads' ELSE 'handles' END\nORDER BY 1"
+                        "rawSql": "-- Two numbers that only ever matter when they climb. Handles growing without bound\n-- is a leak of sockets or files; threads growing is work piling up behind a lock.\n-- Read from dbo.MetricRollups at one hour. These gauges are kept raw for one hour only, so\n-- over any wider range the export showed a stub at the right edge and nothing else. The rollup\n-- layer keeps them for two days, and ValueAvg is the mean of the samples in each bucket, so\n-- averaging the buckets weights every hour equally rather than every sample equally.\nSELECT\n    $__timeGroupAlias(BucketStartUtc, $__interval),\n    CASE MetricName WHEN 'miqat_process_threads' THEN 'threads' ELSE 'handles' END AS metric,\n    CAST(AVG(ValueAvg) AS FLOAT) AS value\nFROM dbo.MetricRollups\nWHERE MetricName IN ('miqat_process_threads', 'miqat_process_handles')\n  AND BucketMinutes = 60\n  AND $__timeFilter(BucketStartUtc)\nGROUP BY $__timeGroup(BucketStartUtc, $__interval), CASE MetricName WHEN 'miqat_process_threads' THEN 'threads' ELSE 'handles' END\nORDER BY 1"
                       },
                       "version": "v0"
                     },
@@ -5609,7 +5585,7 @@
                       "spec": {
                         "format": "table",
                         "rawQuery": true,
-                        "rawSql": "-- How many times the process start timestamp moved: one restart each time. A restart\n-- resets every counter on this dashboard, so the number explains a discontinuity\n-- elsewhere rather than being one itself.\nWITH starts AS (\n    SELECT\n        CollectedAtUtc,\n        [Value],\n        LAG([Value]) OVER (ORDER BY CollectedAtUtc) AS previous_value\n    FROM dbo.MetricSamples\n    WHERE MetricName = 'miqat_uptime_seconds'\n      AND $__timeFilter(CollectedAtUtc)\n)\nSELECT CAST(COUNT(*) AS FLOAT) AS value\nFROM starts\nWHERE previous_value IS NOT NULL\n  AND [Value] < previous_value"
+                        "rawSql": "-- How many one-hour rollup buckets saw the uptime gauge fall: one restart each.\n-- A restart resets every counter on this dashboard, so the number explains a\n-- discontinuity elsewhere rather than being one itself.\n-- Read from rollups because the raw gauge is kept for one hour. A bucket reports a restart\n-- when its last sample is below its first, so two restarts inside the same hour count once;\n-- at one hour of resolution that is the finest answer the layer can give.\nSELECT CAST(COUNT(*) AS FLOAT) AS value\nFROM dbo.MetricRollups\nWHERE MetricName = 'miqat_uptime_seconds'\n  AND BucketMinutes = 60\n  AND $__timeFilter(BucketStartUtc)\n  AND ValueLast < ValueFirst"
                       },
                       "version": "v0"
                     },
@@ -6233,6 +6209,33 @@
                       "spec": {
                         "element": {
                           "kind": "ElementReference",
+                          "name": "panel-65"
+                        },
+                        "height": 10,
+                        "width": 24,
+                        "x": 0,
+                        "y": 0
+                      }
+                    }
+                  ]
+                }
+              },
+              "title": "Start here"
+            }
+          },
+          {
+            "kind": "RowsLayoutRow",
+            "spec": {
+              "collapse": false,
+              "layout": {
+                "kind": "GridLayout",
+                "spec": {
+                  "items": [
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "element": {
+                          "kind": "ElementReference",
                           "name": "panel-1"
                         },
                         "height": 5,
@@ -6537,7 +6540,7 @@
                           "kind": "ElementReference",
                           "name": "panel-24"
                         },
-                        "height": 6,
+                        "height": 8,
                         "width": 6,
                         "x": 12,
                         "y": 8
@@ -6550,7 +6553,7 @@
                           "kind": "ElementReference",
                           "name": "panel-25"
                         },
-                        "height": 6,
+                        "height": 8,
                         "width": 6,
                         "x": 18,
                         "y": 8
@@ -6826,7 +6829,7 @@
                           "kind": "ElementReference",
                           "name": "panel-46"
                         },
-                        "height": 5,
+                        "height": 6,
                         "width": 12,
                         "x": 0,
                         "y": 13
@@ -6905,7 +6908,7 @@
                           "kind": "ElementReference",
                           "name": "panel-54"
                         },
-                        "height": 6,
+                        "height": 9,
                         "width": 8,
                         "x": 16,
                         "y": 5
@@ -7036,7 +7039,7 @@
                           "kind": "ElementReference",
                           "name": "panel-62"
                         },
-                        "height": 6,
+                        "height": 8,
                         "width": 12,
                         "x": 0,
                         "y": 16
@@ -7059,33 +7062,6 @@
                 }
               },
               "title": "Quality gates and capacity"
-            }
-          },
-          {
-            "kind": "RowsLayoutRow",
-            "spec": {
-              "collapse": false,
-              "layout": {
-                "kind": "GridLayout",
-                "spec": {
-                  "items": [
-                    {
-                      "kind": "GridLayoutItem",
-                      "spec": {
-                        "element": {
-                          "kind": "ElementReference",
-                          "name": "panel-65"
-                        },
-                        "height": 15,
-                        "width": 24,
-                        "x": 0,
-                        "y": 0
-                      }
-                    }
-                  ]
-                }
-              },
-              "title": "Notes"
             }
           }
         ]
@@ -7118,7 +7094,7 @@
         "1h"
       ],
       "fiscalYearStartMonth": 0,
-      "from": "now-2d",
+      "from": "now-24h",
       "hideTimepicker": false,
       "timezone": "browser",
       "to": "now"
@@ -7136,7 +7112,7 @@
           "definition": "SELECT DISTINCT Target FROM dbo.HealthChecks ORDER BY Target",
           "hide": "dontHide",
           "includeAll": false,
-          "label": "Site",
+          "label": "Site (health panels)",
           "multi": false,
           "name": "target",
           "options": [],
