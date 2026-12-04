@@ -152,16 +152,26 @@ public static class MonitoringSchema
     public const string MaintenanceTablesSql = RawTablesSql + "\n\n" + RollupTablesSql + "\n\n" + RunLogTableSql;
 
     /// <summary>Reads the database name, the space in use, and what the data files are allowed to grow to.</summary>
+    /// <remarks>
+    /// Every column the reader asks for as a whole number is <c>BIGINT</c>, and that is not a style
+    /// choice. <c>size</c> and <c>max_size</c> are <c>int</c>, counted in 8-kilobyte pages;
+    /// <c>SUM</c> over an <c>int</c> is an <c>int</c>; and multiplying pages by 8 overflows an
+    /// <c>int</c> at about two terabytes. So the un-cast version of this query was wrong twice
+    /// over: the column's type did not match what the C# asked the driver for, and past two
+    /// terabytes the measurement wrapped around to a negative number instead of failing. Casting
+    /// inside the <c>CASE</c> settles both - the sum is then a <c>bigint</c> sum, and so is the
+    /// column.
+    /// </remarks>
     public const string CapacitySql = """
         SET NOCOUNT ON;
 
         SELECT
             database_name   = DB_NAME(),
-            data_file_mb    = SUM(CASE WHEN type = 0 THEN size ELSE 0 END) * 8 / 1024,
-            data_max_mb     = SUM(CASE WHEN type = 0 AND max_size <> -1 THEN max_size ELSE 0 END) * 8 / 1024,
+            data_file_mb    = SUM(CASE WHEN type = 0 THEN CAST(size AS BIGINT) ELSE 0 END) * 8 / 1024,
+            data_max_mb     = SUM(CASE WHEN type = 0 AND max_size <> -1 THEN CAST(max_size AS BIGINT) ELSE 0 END) * 8 / 1024,
             unlimited_files = SUM(CASE WHEN type = 0 AND max_size = -1 THEN 1 ELSE 0 END),
-            log_file_mb     = SUM(CASE WHEN type = 1 THEN size ELSE 0 END) * 8 / 1024,
-            used_mb         = ISNULL((SELECT SUM(total_pages) * 8 / 1024 FROM sys.allocation_units), 0)
+            log_file_mb     = SUM(CASE WHEN type = 1 THEN CAST(size AS BIGINT) ELSE 0 END) * 8 / 1024,
+            used_mb         = ISNULL((SELECT SUM(CAST(total_pages AS BIGINT)) * 8 / 1024 FROM sys.allocation_units), 0)
         FROM sys.database_files;
         """;
 

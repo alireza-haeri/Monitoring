@@ -787,16 +787,29 @@ public sealed class MaintenanceRepository
     private static SqlParameter Int64Parameter(string name, long value) =>
         new(name, SqlDbType.BigInt) { Value = value };
 
+    /// <summary>
+    /// Reads a whole number out of a result set, whatever width the column turned out to be.
+    /// </summary>
+    /// <remarks>
+    /// <c>GetInt64</c> is not used, on purpose. A column's type is decided by SQL Server from the
+    /// expression that produced it, and <c>SUM</c> over an <c>int</c> column is an <c>int</c>:
+    /// asking the driver for <see cref="SqlDataReader.GetInt64"/> of one throws
+    /// <see cref="InvalidCastException"/>. That is how a measurement that had been handed a
+    /// perfectly good number came back as "the database could not be measured" - the capacity query
+    /// now says <c>BIGINT</c> explicitly, and this reads whatever integral type arrives anyway,
+    /// because a monitor that stops reporting over a column's width is worse than one that rounds.
+    /// </remarks>
     private static long ReadInt64(SqlDataReader reader, string name)
     {
         var ordinal = reader.GetOrdinal(name);
-        return reader.IsDBNull(ordinal) ? 0 : reader.GetInt64(ordinal);
+        return reader.IsDBNull(ordinal) ? 0 : Convert.ToInt64(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
     }
 
+    /// <summary>The same, for the counts that are never larger than an <c>int</c>.</summary>
     private static int ReadInt32(SqlDataReader reader, string name)
     {
         var ordinal = reader.GetOrdinal(name);
-        return reader.IsDBNull(ordinal) ? 0 : reader.GetInt32(ordinal);
+        return reader.IsDBNull(ordinal) ? 0 : Convert.ToInt32(reader.GetValue(ordinal), CultureInfo.InvariantCulture);
     }
 
     private static string JoinMessages(List<string> messages)

@@ -1,4 +1,5 @@
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Web.Monitoring.Tests;
 
@@ -171,8 +172,14 @@ public sealed class SqlSchemaIntegrationTests : IAsyncLifetime
     /// measured" whenever the schema batch above fails. Read-only catalog views, so it runs against
     /// a database that holds nothing at all - which is the state a first run is in.
     /// </summary>
+    /// <remarks>
+    /// The column <i>types</i> are asserted as well as the values. A query that returns the right
+    /// number in the wrong type is the failure this test was written after: <c>SUM</c> over an
+    /// <c>int</c> column is an <c>int</c>, the reader asked the driver for a <c>bigint</c>, and the
+    /// measurement came back as an exception rather than a number.
+    /// </remarks>
     [Fact]
-    public async Task TheCapacityQueriesRunAgainstADatabaseThatHoldsNothing()
+    public async Task TheCapacityQueriesReturnWholeNumbersInTheWidthTheReaderAsksFor()
     {
         if (!Configured)
         {
@@ -183,11 +190,65 @@ public sealed class SqlSchemaIntegrationTests : IAsyncLifetime
         var single = Assert.Single(capacity);
 
         Assert.NotNull(single["database_name"]);
-        Assert.NotNull(single["data_file_mb"]);
-        Assert.NotNull(single["used_mb"]);
+
+        foreach (var column in new[] { "data_file_mb", "data_max_mb", "log_file_mb", "used_mb" })
+        {
+            var value = single[column];
+            Assert.NotNull(value);
+            Assert.IsType<long>(value);
+        }
+
+        // A count of files, so the reader accepts either width. Pinning it would be asserting SQL
+        // Server's type inference rather than anything this test is for.
+        Assert.True(
+            single["unlimited_files"] is int or long or short or byte,
+            $"unlimited_files came back as {single["unlimited_files"]?.GetType().Name ?? "null"}");
 
         var files = await QueryAsync(MonitoringSchema.DataFileNamesSql);
         Assert.NotEmpty(files);
+    }
+
+    /// <summary>
+    /// The whole path a host takes: <see cref="MaintenanceRepository.ReadCapacityAsync"/> against a
+    /// database that exists and holds nothing.
+    /// </summary>
+    /// <remarks>
+    /// This is the test that should have existed from the start, and the reason the others were not
+    /// enough. Running the SQL text proves the text is valid; it says nothing about whether the code
+    /// that consumes the result can read it. The defect that reached a host lived exactly in that
+    /// gap - valid SQL, valid numbers, and a cast that threw on the way out.
+    /// </remarks>
+    [Fact]
+    public async Task TheRepositoryMeasuresADatabaseItHasNeverSeen()
+    {
+        if (!Configured)
+        {
+            return;
+        }
+
+        var project = new ProjectConfig
+        {
+            Name = "schema-integration",
+            ConnectionString = new SqlConnectionStringBuilder(_server) { InitialCatalog = _database }.ConnectionString
+        };
+
+        var repository = new MaintenanceRepository(
+            project,
+            new StorageState(project.Capacity),
+            NullLogger<MaintenanceRepository>.Instance);
+
+        var snapshot = await repository.ReadCapacityAsync(CancellationToken.None);
+
+        Assert.Equal(_database, snapshot.DatabaseName);
+        Assert.True(snapshot.UsedMb >= 0, $"used {snapshot.UsedMb} MB is not a measurement");
+        Assert.True(snapshot.DataFileMb > 0, $"the data files measure {snapshot.DataFileMb} MB");
+        Assert.True(snapshot.MaxMb > 0, $"the data files may grow to {snapshot.MaxMb} MB");
+
+        // A database this size is nowhere near a threshold, so the ladder must not have invented an
+        // emergency. This is the assertion that catches a measurement that wrapped around: a
+        // negative used figure would read as empty space, and so would a ceiling that had become
+        // enormous - either way the level would be wrong and nothing would say so.
+        Assert.Equal(CapacityLevel.Normal, snapshot.Level);
     }
 
     // -----------------------------------------------------------------------
