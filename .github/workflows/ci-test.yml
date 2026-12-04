@@ -77,16 +77,23 @@ jobs:
       # The panel is drawn entirely by JavaScript into an empty div, so one syntax error serves a
       # blank white page while every .NET test still passes. This renders it in a real DOM and
       # clicks its button, which is the only way to know the page is usable rather than served.
+      #
+      # One runner, not two. The page, the script and jsdom are the same on every operating
+      # system, so a second run of it can only agree with the first - and the operating system is
+      # what the .NET suite is for. The Node toolchain is checked for as well as Node itself:
+      # a runner without npm cannot install jsdom, and failing there says nothing about the page.
       - name: Check the admin page renders
         id: adminpage
         shell: bash
         run: |
           set -o pipefail
-          if command -v node >/dev/null 2>&1; then
+          if [ "${{ inputs.os }}" = "windows-latest" ]; then
+            echo "the page is rendered by the check on the other runner; this one covers the suite"
+          elif command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
             npm --prefix tools install --no-audit --no-fund --loglevel error
             node tools/check-admin-page.mjs 2>&1 | tee adminpage.log
           else
-            echo "no node on this runner, skipping"
+            echo "no node or npm on this runner, so the page check is skipped"
           fi
 
       - name: Restore
