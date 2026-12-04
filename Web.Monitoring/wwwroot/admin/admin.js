@@ -537,18 +537,21 @@ const OPTION_TITLES = {
 };
 
 function renderStorage(p) {
+    // The names below are the ones the API puts in its JSON, which are camelCase because that is
+    // what the serializer writes. A PascalCase name here reads undefined, the field is drawn
+    // empty, and saving it writes an empty value over a setting that was working.
     renderOptions(p, "storage", [
-        ["SpanMinutes", "Span (minutes)"], ["MaxSpanMinutes", "Maximum span (minutes)"],
-        ["MaxRowsPerTransaction", "Maximum rows per transaction"], ["MaxSpansPerPass", "Maximum spans per pass"],
-        ["SpanPauseMilliseconds", "Pause between spans (ms)"], ["EmergencyBatchRows", "Emergency batch rows"],
-        ["CommandTimeoutSeconds", "Command timeout (seconds)"], ["RunLogRetentionDays", "Run log retention (days)"]
+        ["spanMinutes", "Span (minutes)"], ["maxSpanMinutes", "Maximum span (minutes)"],
+        ["maxRowsPerTransaction", "Maximum rows per transaction"], ["maxSpansPerPass", "Maximum spans per pass"],
+        ["spanPauseMilliseconds", "Pause between spans (ms)"], ["emergencyBatchRows", "Emergency batch rows"],
+        ["commandTimeoutSeconds", "Command timeout (seconds)"], ["runLogRetentionDays", "Run log retention (days)"]
     ], [["deduplicatePayloads", "Deduplicate health payloads"]]);
 }
 
 function renderCompaction(p) {
     renderOptions(p, "compaction", [
-        ["PollMinutes", "Poll (minutes)"], ["MinIntervalMinutes", "Minimum interval (minutes)"],
-        ["ShrinkMinimumDeletedRows", "Shrink after this many deleted rows"], ["PassTimeoutSeconds", "Pass timeout (seconds)"]
+        ["pollMinutes", "Poll (minutes)"], ["minIntervalMinutes", "Minimum interval (minutes)"],
+        ["shrinkMinimumDeletedRows", "Shrink after this many deleted rows"], ["passTimeoutSeconds", "Pass timeout (seconds)"]
     ], [["enabled", "Enabled"], ["triggerOnCapacity", "Trigger on capacity"], ["shrinkAfterCompaction", "Shrink the file after a pass"]],
         "runAtHoursUtc");
 }

@@ -219,9 +219,23 @@ const click = async (element, event) => {
             tightenUnderPressure: true,
             rules: [{ name: "instant", pattern: "*_in_flight", rawRetentionMinutes: 60, levels: [{ bucketMinutes: 60, retentionDays: 2 }] }]
         },
-        storage: { spanMinutes: 5 },
-        capacity: { enabled: true, budgetTargetPercent: 75, trimPercent: 85, healthOnlyPercent: 93, emergencyPercent: 97, pollMinutes: 5 },
-        compaction: { enabled: true, runAtHoursUtc: [2, 8] },
+        // Every setting each section draws, under the names the API writes them with. A section
+        // that asks for a name the state does not carry draws an empty field, and an empty field
+        // that is saved writes an empty value over a setting that was working - so the fixture
+        // carries all of them and the check below insists none of them came back empty.
+        storage: {
+            spanMinutes: 5, maxSpanMinutes: 1440, maxRowsPerTransaction: 50000, maxSpansPerPass: 500,
+            spanPauseMilliseconds: 250, emergencyBatchRows: 20000, commandTimeoutSeconds: 120, runLogRetentionDays: 30
+        },
+        capacity: {
+            enabled: true, budgetTargetPercent: 75, compactEarlyPercent: 75, trimPercent: 85,
+            healthOnlyPercent: 93, emergencyPercent: 97, pollMinutes: 5, maxDatabaseSizeMb: 20480,
+            emergencyMaxBatchesPerCycle: 200
+        },
+        compaction: {
+            enabled: true, runAtHoursUtc: [2, 8], pollMinutes: 15, minIntervalMinutes: 120,
+            shrinkMinimumDeletedRows: 50000, passTimeoutSeconds: 1800
+        },
         storageState: {
             writeFaults: 0,
             metricWritesPaused: false,
@@ -297,6 +311,17 @@ const click = async (element, event) => {
 
         if (label === "Activity" && !document.querySelector("#view table.data")) {
             problems.push("the Activity section has no table, so nothing that has been changed can be seen");
+        }
+
+        // A number field drawn empty is a field whose name does not match the name the API wrote
+        // the setting under. It looks like an unset option and behaves worse than one: saving it
+        // sends an empty value, and the setting it overwrote was working.
+        if (label === "Writing" || label === "Compaction" || label === "Capacity") {
+            for (const input of document.querySelectorAll('#view input[type="number"][data-property]')) {
+                if (String(input.value).trim() === "") {
+                    problems.push(`the ${label} section drew ${input.getAttribute("data-property")} empty`);
+                }
+            }
         }
     }
 

@@ -149,9 +149,12 @@ public class AdminRouteTests : IAsyncLifetime
     {
         var reasons = new List<string>();
 
+        // Innermost first: the outer wrappers say that the host did not start, and the one at
+        // the bottom says which service was missing. A report that is trimmed keeps its head, so
+        // the half worth reading has to be at the head.
         for (var current = exception; current is not null; current = current.InnerException)
         {
-            reasons.Add(current.GetType().Name + ": " + current.Message);
+            reasons.Insert(0, current.GetType().Name + ": " + current.Message);
 
             // A cycle in the inner-exception chain would otherwise spin here forever.
             if (reasons.Count >= 6)

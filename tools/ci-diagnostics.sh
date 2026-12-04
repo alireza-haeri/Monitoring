@@ -56,6 +56,11 @@ done < <(grep -E '\([0-9]+,[0-9]+\): (error|warning) [A-Z]+[0-9]+' "$log" | head
 # --- failed tests, with the assertion that failed ---------------------------------------
 # xunit prints the name, then "Error Message:", then the assertion. Keeping the assertion
 # next to the name is the difference between a readable failure and a scroll through a log.
+#
+# The line after "Error Message:" is the one that matters and it is the one that used to be
+# missed: the header was kept and the reason was thrown away, which turned every failure into
+# a name and a colon. The line below is taken as the reason, and the stack frames that follow
+# it are left out on purpose - a frame list is never the reason.
 if grep -qE '^ *Failed [A-Za-z0-9_.]+' "$log"; then
     awk '
         function emit() {
@@ -66,9 +71,18 @@ if grep -qE '^ *Failed [A-Za-z0-9_.]+' "$log"; then
             gsub(/\r/, "", message)
             print "::error title=test failure::" message
         }
-        /^ *Failed [A-Za-z0-9_.]+/ { emit(); name = $2; detail = ""; next }
-        /^ *(Passed!|Failed!|Total tests|Test Run)/ { emit(); name = ""; detail = ""; next }
-        name != "" && (/Assert\./ || /Expected/ || /Actual/ || /^ *Error Message:/) {
+        /^ *Failed [A-Za-z0-9_.]+/ { emit(); name = $2; detail = ""; reason = 0; next }
+        /^ *(Passed!|Failed!|Total tests|Test Run)/ { emit(); name = ""; detail = ""; reason = 0; next }
+        name != "" && reason == 1 && $0 ~ /[^ \t]/ {
+            line = $0
+            sub(/^ +/, "", line)
+            sub(/ +$/, "", line)
+            detail = substr(line, 1, 900)
+            reason = 0
+            next
+        }
+        name != "" && /^ *Error Message:/ { reason = 1; next }
+        name != "" && (/Assert\./ || /Expected/ || /Actual/) {
             line = $0
             sub(/^ +/, "", line)
             sub(/ +$/, "", line)
