@@ -515,7 +515,7 @@ public sealed class ConfigStore
     }
 
     /// <summary>Records what an operator did. The panel is a live system, so its edits are logged.</summary>
-    public async Task WriteAuditAsync(string actor, string action, string detail, CancellationToken cancellationToken = default)
+    public async Task WriteAuditAsync(string actor, string action, string? detail, CancellationToken cancellationToken = default)
     {
         if (!Available)
         {

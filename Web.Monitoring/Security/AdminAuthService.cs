@@ -29,7 +29,7 @@ public sealed class AdminAuthService
     private const int UsernameWindowMinutes = 15;
 
     private readonly ConfigStore _store;
-    private readonly AdminOptions _options;
+    private readonly IOptions<AdminOptions> _options;
     private readonly ProjectRegistry _registry;
     private readonly ILogger<AdminAuthService> _logger;
     private readonly SlidingWindowRateLimiter _byAddress;

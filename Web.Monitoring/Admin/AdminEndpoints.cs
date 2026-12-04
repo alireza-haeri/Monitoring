@@ -57,10 +57,11 @@ public static class AdminEndpoints
         ProjectRegistry registry)
     {
         var token = context.Request.Cookies[AdminAuthService.CookieName];
-        var signedIn = auth.Enabled
-            && options.Value.Enabled
-            && auth.TryValidateSession(token, out var username, out _)
-            && token is not null;
+
+        // Checked before it is combined with anything: an out parameter inside a short-circuit is
+        // one the compiler has to treat as possibly never written.
+        var sessionValid = auth.TryValidateSession(token, out var username, out _);
+        var signedIn = auth.Enabled && options.Value.Enabled && sessionValid && token is not null;
 
         var html = AdminPage.Render(
             enabled: options.Value.Enabled,
