@@ -43,7 +43,7 @@ $python = Get-Command python -ErrorAction SilentlyContinue
 if (-not $python) { $python = Get-Command python3 -ErrorAction SilentlyContinue }
 
 if ($python) {
-    $check = Join-Path $root 'tools\check-delimiters.py'
+    $check = Join-Path $root 'ai\tools\check-delimiters.py'
     if (Test-Path $check) {
         # Cheap insurance that runs anywhere: the delimiters balance. It is not a compiler and it
         # never blocks the build, so a machine without Python simply skips it.
