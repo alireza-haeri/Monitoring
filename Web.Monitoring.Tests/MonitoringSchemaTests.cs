@@ -3,14 +3,18 @@ using System.Text.RegularExpressions;
 namespace Web.Monitoring.Tests;
 
 /// <summary>
-/// The DDL the monitor ships, checked as text rather than against a server.
+/// The DDL the monitor ships, checked as text.
 /// <para>
-/// There is no SQL Server in the test suite, and there should not be: what these scripts have to
-/// get right is decided before a connection is opened. A single unquoted reserved word in one
-/// column definition stops the whole batch - and the batch is the one that creates every table the
-/// maintenance jobs need, so the failure arrives somewhere else entirely, as a job reporting a
-/// table that does not exist. That is exactly how it went in production, and it is the kind of
-/// mistake a reader's eye slides straight over.
+/// <c>tools/check-sql.py</c> checks the same constants with a real grammar - comments, reserved
+/// words, statement parsing, and whether every table a query names is one the schema creates. It
+/// is the stronger of the two and it runs in CI. These tests repeat the two rules that have each
+/// cost a debugging round, because <c>dotnet test</c> is what someone runs at 22:00 on their own
+/// machine and a check that only exists in CI is a check they never see. If you change a rule
+/// here, change it there; both files say so at the point of duplication.
+/// </para>
+/// <para>
+/// What neither of them does is run the SQL against a server. <see cref="SqlSchemaIntegrationTests"/>
+/// does, when a server is configured - see the note there for why it is optional.
 /// </para>
 /// </summary>
 public sealed class MonitoringSchemaTests
@@ -25,6 +29,7 @@ public sealed class MonitoringSchemaTests
     /// <summary>
     /// The words T-SQL reserves. A column may still be called one of them - bracketed - and this is
     /// what tells "bracketed" apart from "a syntax error waiting for a server to meet it".
+    /// Mirrored in <c>tools/check-sql.py</c>; keep the two in step.
     /// </summary>
     private static readonly HashSet<string> ReservedWords = new(
         """
@@ -74,7 +79,7 @@ public sealed class MonitoringSchemaTests
     [Fact]
     public void NoReservedWordIsLeftUnquotedInAColumnList()
     {
-        foreach (Match table in TablePattern.Matches(Ddl))
+        foreach (Match table in TablePattern.Matches(WithoutComments(Ddl)))
         {
             var name = table.Groups[1].Value;
 
@@ -96,6 +101,35 @@ public sealed class MonitoringSchemaTests
         }
     }
 
+    /// <summary>
+    /// Comments in these scripts are <c>--</c>. This is a regression test, not a style rule.
+    /// </summary>
+    /// <remarks>
+    /// The explanation of why <c>[Trigger]</c> is bracketed was once written with <c>//</c>, which
+    /// is how a C# programmer writes a comment and how SQL Server reads a division. It produced
+    /// three error messages that named nothing useful - a stray <c>/</c>, the keyword <c>with</c>
+    /// from "down with it", and an object type <c>was</c> from "the create was the only place" -
+    /// and the host failed to start. A column-name check cannot see it: the comment is not a column.
+    /// </remarks>
+    [Fact]
+    public void NoSqlConstantCommentsInCSharpSyntax()
+    {
+        foreach (var (name, sql) in EveryConstant())
+        {
+            foreach (var raw in sql.Split('\n'))
+            {
+                var line = raw.Trim();
+                if (line.StartsWith("//"))
+                {
+                    Assert.Fail($"{name}: a line starts with // which SQL Server reads as division, not a comment.");
+                }
+
+                // Inside a string literal a // may be legitimate - a URL, a path - so only whole
+                // lines are checked here; the tool strips literals properly and checks every one.
+            }
+        }
+    }
+
     [Fact]
     public void TheScriptsTheMonitorRunsNeverDestroyAnything()
     {
@@ -109,9 +143,42 @@ public sealed class MonitoringSchemaTests
         Assert.DoesNotContain("DELETE ", Ddl, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Every SQL constant in the schema, so a rule can be applied to all of them rather than only
+    /// to the batch this file happens to name.
+    /// </summary>
+    private static IEnumerable<(string Name, string Sql)> EveryConstant()
+    {
+        yield return ("RawTablesSql", MonitoringSchema.RawTablesSql);
+        yield return ("RollupTablesSql", MonitoringSchema.RollupTablesSql);
+        yield return ("RunLogTableSql", MonitoringSchema.RunLogTableSql);
+        yield return ("CapacitySql", MonitoringSchema.CapacitySql);
+        yield return ("DataFileNamesSql", MonitoringSchema.DataFileNamesSql);
+    }
+
+    /// <summary>
+    /// Blanks <c>--</c> and block comments so a scan of a column list sees columns. The first
+    /// version of <see cref="NoReservedWordIsLeftUnquotedInAColumnList"/> did not do this, and it
+    /// slid straight over a <c>//</c> line: split on a space, its first token was <c>//</c>, which
+    /// is in no reserved-word list, so the test passed on the day the host stopped starting.
+    /// </summary>
+    private static string WithoutComments(string sql)
+    {
+        var lines = sql.Split('\n')
+            .Select(line =>
+            {
+                var trimmed = line.TrimStart();
+                return trimmed.StartsWith("--") || trimmed.StartsWith("/*")
+                    ? new string(' ', line.Length)
+                    : line;
+            })
+            .ToArray();
+
+        return string.Join("\n", lines);
+    }
+
     /// <summary>True for the lines of a column list that name a rule rather than a column.</summary>
     private static bool IsConstraint(string line) =>
-        line.StartsWith("--") ||
         new[] { "CONSTRAINT", "PRIMARY", "FOREIGN", "UNIQUE", "CHECK" }
             .Any(keyword => line.StartsWith(keyword, StringComparison.OrdinalIgnoreCase));
 }

@@ -112,6 +112,18 @@ public static class MonitoringSchema
     /// database itself. On shared hosting there is no log file to read and no SQL Agent job
     /// history to look at, so the monitor keeps its own evidence.
     /// </para>
+    /// <para>
+    /// Two column names here are bracketed, and both have to be. <c>TRIGGER</c> is reserved in
+    /// T-SQL, and <c>MESSAGE</c> is reserved in some compatibility levels. An unquoted reserved
+    /// word is not a local fault: this batch is all-or-nothing, so one bad word takes the four
+    /// other <c>CREATE TABLE</c> statements down with it, and every maintenance job then reports
+    /// a table that does not exist. The inserts have always bracketed both; these creates were
+    /// the only place that did not.
+    /// </para>
+    /// <para>
+    /// The comments inside this script are <c>--</c>. They are not C# comments: <c>//</c> is a
+    /// division operator to SQL Server, and writing one here once cost a debugging round.
+    /// </para>
     /// </summary>
     public const string RunLogTableSql = """
         IF OBJECT_ID(N'dbo.MaintenanceRuns', N'U') IS NULL
@@ -121,11 +133,7 @@ public static class MonitoringSchema
                 Id               BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_MaintenanceRuns PRIMARY KEY,
                 StartedAtUtc     DATETIME2(3)   NOT NULL,
                 FinishedAtUtc    DATETIME2(3)   NULL,
-                // Bracketed because TRIGGER is a reserved word in T-SQL: unquoted it is a syntax
-                // error, and this batch is the one that creates every table the maintenance jobs
-                // need - so the error took the rollups and the journal down with it, and every job
-                // then reported a table that did not exist. The inserts have always spelled it this
-                // way; the create was the only place that did not.
+                -- [Trigger] and [Message] are bracketed on purpose; see the remarks above.
                 [Trigger]        NVARCHAR(32)   NOT NULL,
                 Kind             NVARCHAR(32)   NOT NULL,
                 Status           NVARCHAR(32)   NOT NULL,

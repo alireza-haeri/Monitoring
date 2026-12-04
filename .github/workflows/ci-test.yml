@@ -58,6 +58,26 @@ jobs:
           elif command -v python >/dev/null 2>&1; then python tools/check-delimiters.py;
           else echo "no python on this runner, skipping"; fi
 
+      # The SQL the monitor sends is checked with a grammar rather than by eye. Two defects shipped
+      # that no test caught and that a reader's eye slid over: a reserved word written without
+      # brackets, which took all five CREATE TABLE statements in the batch down with it; and the
+      # comment explaining that fix, written in C# syntax (`//`), which SQL Server reads as
+      # division and which stopped the host from starting.
+      #
+      # This is a gate, not a nicety: every rule in it has a negative test behind it in the tool's
+      # own docstring, and both real defects are reproduced by it.
+      - name: Check the SQL the monitor sends
+        shell: bash
+        run: |
+          set -o pipefail
+          if command -v python3 >/dev/null 2>&1; then
+            python3 tools/check-sql.py 2>&1 | tee sql.log
+          elif command -v python >/dev/null 2>&1; then
+            python tools/check-sql.py 2>&1 | tee sql.log
+          else
+            echo "no python on this runner, skipping"
+          fi
+
       # A dashboard with a mistake in it does not fail to load - it draws an empty panel, which
       # looks exactly like a system with nothing to report. So the JSON is checked here rather
       # than discovered while watching a blank chart.
@@ -153,7 +173,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          for log in dashboards.log adminpage.log restore.log build.log test.log publish.log; do
+          for log in dashboards.log adminpage.log sql.log restore.log build.log test.log publish.log; do
             if [ -f "$log" ]; then bash tools/ci-diagnostics.sh "$log"; fi
           done
 
