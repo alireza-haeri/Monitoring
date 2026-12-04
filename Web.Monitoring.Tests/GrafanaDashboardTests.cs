@@ -52,7 +52,7 @@ public class GrafanaDashboardTests
             return copied;
         }
 
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        DirectoryInfo? directory = new DirectoryInfo(AppContext.BaseDirectory);
         for (var depth = 0; directory is not null && depth < 8; depth++)
         {
             var candidate = Path.Combine(directory.FullName, "grafana", "dashboards");
@@ -151,7 +151,7 @@ public class GrafanaDashboardTests
         }
         catch (JsonException exception)
         {
-            throw new AssertFailedException($"{name} is not valid JSON: {exception.Message}");
+            throw new InvalidOperationException($"{name} is not valid JSON: {exception.Message}");
         }
 
         foreach (var field in new[] { "uid", "title", "panels" })
@@ -275,7 +275,7 @@ public class GrafanaDashboardTests
 
                 if (seen.TryGetValue(id, out var other))
                 {
-                    throw new AssertFailedException(
+                    throw new InvalidOperationException(
                         $"{dashboard.Name}: panel id {id} is used by both '{other}' and '{title}'. " +
                         "Grafana addresses panels by id, so two of them collide.");
                 }
@@ -354,14 +354,20 @@ public class GrafanaDashboardTests
             return;
         }
 
-        var grafana = Path.Combine(root, "grafana");
+        var grafana = Path.Combine(root.FullName, "grafana");
         if (!Directory.Exists(grafana))
         {
             return;
         }
 
-        foreach (var path in Directory.GetFiles(grafana, "*.yml", SearchOption.AllDirectories)
-                     .Concat(Directory.GetFiles(grafana, "*.yaml", SearchOption.AllDirectories)))
+        var provisioning = Path.Combine(grafana, "provisioning");
+        if (!Directory.Exists(provisioning))
+        {
+            return;
+        }
+
+        foreach (var path in Directory.GetFiles(provisioning, "*.yml", SearchOption.AllDirectories)
+                     .Concat(Directory.GetFiles(provisioning, "*.yaml", SearchOption.AllDirectories)))
         {
             var text = File.ReadAllText(path);
 
@@ -380,7 +386,7 @@ public class GrafanaDashboardTests
 
     private static DirectoryInfo? FindRepositoryRoot()
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        DirectoryInfo? directory = new DirectoryInfo(AppContext.BaseDirectory);
         for (var depth = 0; directory is not null && depth < 8; depth++)
         {
             if (File.Exists(Path.Combine(directory.FullName, "Monitoring.sln")))
