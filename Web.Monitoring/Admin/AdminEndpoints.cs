@@ -243,7 +243,7 @@ public static class AdminEndpoints
             return Results.Json(new { status = "error", message = exception.Message }, statusCode: StatusCodes.Status503ServiceUnavailable);
         }
 
-        registry.Invalidate();
+        await registry.RefreshNowAsync(cancellationToken);
         await store.WriteAuditAsync(username, existing is null ? "project-created" : "project-updated", name, cancellationToken);
 
         return Results.Json(new { status = "ok", name });
@@ -270,7 +270,7 @@ public static class AdminEndpoints
         }
 
         var deleted = await store.DeleteProjectAsync(name, cancellationToken);
-        registry.Invalidate();
+        await registry.RefreshNowAsync(cancellationToken);
 
         if (deleted)
         {
@@ -345,7 +345,7 @@ public static class AdminEndpoints
             return Results.Json(new { status = "error", message = exception.Message }, statusCode: StatusCodes.Status503ServiceUnavailable);
         }
 
-        registry.Invalidate();
+        await registry.RefreshNowAsync(cancellationToken);
         await store.WriteAuditAsync(username, "target-saved", name + "/" + targetName, cancellationToken);
 
         return Results.Json(new { status = "ok", name, target = targetName });
@@ -373,7 +373,7 @@ public static class AdminEndpoints
         }
 
         var deleted = await store.DeleteHealthTargetAsync(name, target, cancellationToken);
-        registry.Invalidate();
+        await registry.RefreshNowAsync(cancellationToken);
 
         if (deleted)
         {
@@ -489,7 +489,7 @@ public static class AdminEndpoints
             return Results.Json(new { status = "error", message = exception.Message }, statusCode: StatusCodes.Status503ServiceUnavailable);
         }
 
-        registry.Invalidate();
+        await registry.RefreshNowAsync(cancellationToken);
         await store.WriteAuditAsync(username, "host-settings-updated", null, cancellationToken);
 
         return Results.Json(new { status = "ok" });

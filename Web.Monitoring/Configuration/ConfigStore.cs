@@ -359,7 +359,16 @@ public sealed class ConfigStore
         return removed > 0;
     }
 
-    /// <summary>True when no project has been stored yet, which is when appsettings seeds the store.</summary>
+    /// <summary>
+    /// True when the store has never been written to, which is when appsettings may seed it.
+    /// <para>
+    /// An empty project list on its own does not answer that, and treating it as if it did is how a
+    /// deletion stopped being a deletion: an operator who removes the last project has also emptied
+    /// the list, so the next start-up seeds from appsettings and the deleted project is back. The
+    /// revision tells the two apart - every write bumps it, and a store that has never been touched
+    /// has none.
+    /// </para>
+    /// </summary>
     public async Task<bool> IsEmptyAsync(CancellationToken cancellationToken = default)
     {
         if (!Available)
@@ -372,7 +381,15 @@ public sealed class ConfigStore
         command.CommandText = "SELECT COUNT(1) FROM Projects;";
 
         var result = await command.ExecuteScalarAsync(cancellationToken);
-        return result is null or DBNull || Convert.ToInt64(result) == 0;
+        if (result is not null and not DBNull && Convert.ToInt64(result) > 0)
+        {
+            return false;
+        }
+
+        command.CommandText = "SELECT Version FROM ConfigRevision WHERE Id = 1;";
+
+        var version = await command.ExecuteScalarAsync(cancellationToken);
+        return version is null or DBNull || Convert.ToInt64(version) <= 0;
     }
 
     /// <summary>
@@ -391,7 +408,9 @@ public sealed class ConfigStore
         // projects no matter who asks.
         if (!await IsEmptyAsync(cancellationToken))
         {
-            _logger.LogInformation("The configuration database already holds projects, so the seed was skipped.");
+            // Either it holds projects, or it holds none and has been written to - in which case
+            // the operator emptied it on purpose and a seed would undo that.
+            _logger.LogInformation("The configuration database has already been written to, so the seed was skipped.");
             return;
         }
 

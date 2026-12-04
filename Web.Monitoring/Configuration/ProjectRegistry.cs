@@ -188,11 +188,26 @@ public sealed class ProjectRegistry
     }
 
     /// <summary>
-    /// Drops the cached revision so the next <see cref="RefreshAsync"/> reloads unconditionally.
-    /// The admin panel calls it after a write, so an edit is visible on the next poll instead of
-    /// waiting for the revision check to notice.
+    /// Reloads now, whatever the revision says, and is what the admin panel calls after a write.
+    /// <para>
+    /// Dropping the cached revision is not enough on its own, and that is what made a saved
+    /// project look like it had not been saved. The write lands, the page asks for the state again
+    /// a moment later, and the state is still the snapshot from before the write - which is only
+    /// replaced when the supervisor's next poll happens to run. Nothing on the page asks again
+    /// after that, so the edit stays invisible until the operator reloads the page or restarts the
+    /// host, at which point it is there all along.
+    /// </para>
+    /// <para>
+    /// The revision is dropped first because a reload that waits for the number to have moved can
+    /// decide that nothing changed. Every write bumps it; the panel should not have to know that.
+    /// </para>
     /// </summary>
-    public void Invalidate() => Interlocked.Exchange(ref _knownVersion, -1);
+    public async Task RefreshNowAsync(CancellationToken cancellationToken = default)
+    {
+        Interlocked.Exchange(ref _knownVersion, -1);
+
+        await RefreshAsync(cancellationToken);
+    }
 
     /// <summary>Replaces the snapshot and says so.</summary>
     private async Task ReloadAsync(long version, CancellationToken cancellationToken)
@@ -205,12 +220,30 @@ public sealed class ProjectRegistry
 
             if (projects.Count == 0)
             {
-                // An empty database is not a valid configuration: it would stop every probe
-                // without saying why. Fall back rather than go quiet.
-                _logger.LogWarning(
-                    "The configuration database holds no projects, so the appsettings.json configuration is in force instead.");
+                // An empty database and an unreadable one are different facts, and they were being
+                // treated as the same one.
+                if (version > 0)
+                {
+                    // Somebody deleted every project. The database is the source of truth, so an
+                    // empty one means nothing is being watched - and restoring appsettings here
+                    // would put the deleted project back, which reads to the operator exactly like
+                    // a delete that did nothing.
+                    _logger.LogWarning(
+                        "The configuration database holds no projects, so nothing is being watched until a project is added.");
 
-                _snapshot = new Snapshot(host, BuildFallbackProjects(), version, FromDatabase: true);
+                    _snapshot = new Snapshot(host, projects, version, FromDatabase: true);
+                }
+                else
+                {
+                    // Version zero is a database that has never been written to: a first run, or a
+                    // seed that did not happen. Falling back keeps the host watching something
+                    // rather than going quiet on first start, and saying so.
+                    _logger.LogWarning(
+                        "The configuration database holds no projects and has never been written to, "
+                        + "so the appsettings.json configuration is in force instead.");
+
+                    _snapshot = new Snapshot(host, BuildFallbackProjects(), version, FromDatabase: true);
+                }
             }
             else
             {

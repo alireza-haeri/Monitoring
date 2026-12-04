@@ -223,6 +223,82 @@ public sealed class ProjectRegistryTests : IDisposable
         Assert.Empty(registry.ActiveProjects);
     }
 
+    [Fact]
+    public async Task AWriteIsVisibleToTheReadThatFollowsItWithoutWaitingForAPoll()
+    {
+        var registry = Registry();
+        await registry.InitialiseAsync();
+
+        // This is what the panel does: write, then read the state again in the same breath. Before
+        // the write path asked for a reload, that second read answered with the snapshot the page
+        // had already been drawn from, and the new project was invisible until something else
+        // happened to trigger a poll - which, on a page that never polls again, was never.
+        await _store.UpsertProjectAsync(new ProjectConfig
+        {
+            Name = "beta",
+            ConnectionString = "Server=localhost;Database=beta;",
+            MetricProbe = new ProbeOptions { Url = "https://beta.example/metrics" }
+        });
+
+        await registry.RefreshNowAsync();
+
+        Assert.NotNull(registry.Find("beta"));
+        Assert.Equal(2, registry.Projects.Count);
+
+        // And the revision it settled on is the one in the database, so the supervisor's own poll
+        // does not reload the same configuration a second time.
+        Assert.Equal(await _store.ReadVersionAsync(), registry.Version);
+    }
+
+    [Fact]
+    public async Task DeletingTheLastProjectIsNotUndoneByAppsettings()
+    {
+        var registry = Registry();
+        await registry.InitialiseAsync();
+
+        var only = Assert.Single(registry.Projects);
+        await _store.DeleteProjectAsync(only.Name);
+        await registry.RefreshNowAsync();
+
+        // The database is the source of truth. An operator who emptied it emptied it: nothing is
+        // watched, /health says why, and the deletion stands. Restoring appsettings here reads
+        // exactly like a delete that did nothing - which is what made it look like the panel was
+        // lying about every change.
+        Assert.Empty(registry.Projects);
+        Assert.Empty(registry.DesiredProbes());
+        Assert.True(registry.UsingConfigDatabase);
+
+        // Adding one back is all it takes to be watching again.
+        await _store.UpsertProjectAsync(new ProjectConfig
+        {
+            Name = "gamma",
+            ConnectionString = "Server=localhost;Database=gamma;",
+            MetricProbe = new ProbeOptions { Url = "https://gamma.example/metrics" }
+        });
+        await registry.RefreshNowAsync();
+
+        Assert.Equal(new[] { "gamma" }, registry.Projects.Select(project => project.Name).ToArray());
+    }
+
+    [Fact]
+    public async Task RestartingAfterTheLastProjectWasDeletedDoesNotBringItBack()
+    {
+        var registry = Registry();
+        await registry.InitialiseAsync();
+
+        var only = Assert.Single(registry.Projects);
+        await _store.DeleteProjectAsync(only.Name);
+
+        // A start-up reads the same database again. If "has never been seeded" were answered by an
+        // empty project list, the seed would run here and the deleted project would be back - a
+        // deletion that cannot be made to stick, however many times it is tried.
+        var restarted = Registry();
+        await restarted.InitialiseAsync();
+
+        Assert.Empty(restarted.Projects);
+        Assert.True(restarted.UsingConfigDatabase);
+    }
+
     private static MonitoringOptions Bootstrap() => new()
     {
         ConnectionString = "Server=localhost,1433;Database=monitoring;Trusted_Connection=True;TrustServerCertificate=True",
