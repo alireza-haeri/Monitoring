@@ -332,7 +332,9 @@ FROM sys.database_files;
 
 ### ۱۶.۶ تأیید
 
-**۱۷۹ تست، سبز روی ubuntu-latest و windows-latest** — `Passed! - Failed: 0, Passed: 179, Skipped: 0, Total: 179`.
+**۲۲۴ تست، سبز روی ubuntu-latest و windows-latest** — `Passed! - Failed: 0, Passed: 224, Skipped: 0, Total: 224`.
+
+۱۷۹ مورد از فازهای ۱ تا ۴ است؛ ۴۵ مورد باقی‌مانده از `GrafanaDashboardTests` می‌آید که هر پنل و هر کوئری را جداگانه می‌سنجد.
 
 علاوه بر پروژه‌ی تست #، دو بررسی خودکار دیگر در CI اجرا می‌شوند:
 
