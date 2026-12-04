@@ -182,13 +182,13 @@ public class SecurityTests
     [InlineData("Server=localhost;Database=app;Trusted_Connection=True", "Server=localhost;Database=app;Trusted_Connection=True")]
     public void AMaskedConnectionStringKeepsWhatIdentifiesItAndHidesWhatSignsIn(string input, string expected)
     {
-        Assert.Equal(expected, SecretScrubber.Mask(input));
+        Assert.Equal(expected, SecretScrubber.Scrub(input));
     }
 
     [Fact]
     public void AMaskedConnectionStringIsRecognisedAsAlreadyMasked()
     {
-        var masked = SecretScrubber.Mask("Server=localhost;Database=app;Password=hunter2;");
+        var masked = SecretScrubber.Scrub("Server=localhost;Database=app;Password=hunter2;");
 
         Assert.False(SecretScrubber.LooksLikeASecret(masked));
         Assert.True(SecretScrubber.LooksLikeASecret("Server=localhost;Database=app;Password=hunter2;"));
@@ -197,7 +197,7 @@ public class SecurityTests
         // it is called on every connection string the panel shows, including a broken one.
         Assert.False(SecretScrubber.LooksLikeASecret(null));
         Assert.False(SecretScrubber.LooksLikeASecret("   "));
-        Assert.Equal("not a connection string", SecretScrubber.Mask("not a connection string"));
+        Assert.Equal("not a connection string", SecretScrubber.Scrub("not a connection string"));
     }
 
     // ---------------------------------------------------------------- the login itself

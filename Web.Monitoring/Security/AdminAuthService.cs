@@ -146,7 +146,7 @@ public sealed class AdminAuthService
 
         _logger.LogInformation("{Username} signed in from {Address}; the session lasts until {Expires:u}.", user.Username, address, expiresAt);
 
-        return LoginOutcome.Success(user.Username, AccessToken.Issue(user.Username, expiresAt, _sessionKey), expiresAt);
+        return LoginOutcome.Granted(user.Username, AccessToken.Issue(user.Username, expiresAt, _sessionKey), expiresAt);
     }
 
     /// <summary>Checks a session token. False means the caller is not signed in, and says why.</summary>
@@ -273,7 +273,11 @@ public sealed record LoginOutcome(
     DateTimeOffset ExpiresAtUtc,
     string Message)
 {
-    public static LoginOutcome Success(string username, string token, DateTimeOffset expiresAtUtc) =>
+    /// <summary>
+    /// Named <c>Granted</c> rather than <c>Success</c>: the record already has a property called
+    /// <see cref="Success"/>, and a factory cannot wear the name of the thing it builds.
+    /// </summary>
+    public static LoginOutcome Granted(string username, string token, DateTimeOffset expiresAtUtc) =>
         new(true, username, token, expiresAtUtc, "signed in");
 
     public static LoginOutcome Refused(string message) =>

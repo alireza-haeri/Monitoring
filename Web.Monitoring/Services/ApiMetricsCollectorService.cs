@@ -13,6 +13,7 @@ namespace Web.Monitoring.Services;
 /// </summary>
 public sealed class ApiMetricsCollectorService : MonitoredBackgroundService
 {
+    private readonly ProbeHttpClient _client;
     private readonly ProjectRegistry _registry;
     private readonly Func<string, ProjectStorage?> _storageLookup;
     private readonly string _projectName;
@@ -26,13 +27,11 @@ public sealed class ApiMetricsCollectorService : MonitoredBackgroundService
         ILogger<ApiMetricsCollectorService> logger)
         : base(state, logger)
     {
-        Client = client ?? throw new ArgumentNullException(nameof(client));
+        _client = client ?? throw new ArgumentNullException(nameof(client));
         _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _storageLookup = storageLookup ?? throw new ArgumentNullException(nameof(storageLookup));
         _projectName = projectName ?? throw new ArgumentNullException(nameof(projectName));
     }
-
-    protected ProbeHttpClient Client { get; }
 
     protected override string Name => ProjectConfig.MetricProbeKey(_projectName);
 
@@ -70,7 +69,7 @@ public sealed class ApiMetricsCollectorService : MonitoredBackgroundService
 
         // The moment the run started, exactly as the health probe stamps its rows.
         var collectedAtUtc = DateTime.UtcNow;
-        var response = await Client.GetAsync(Options, cancellationToken);
+        var response = await _client.GetAsync(Options, cancellationToken);
 
         if (response.StatusCode != (int)HttpStatusCode.OK)
         {

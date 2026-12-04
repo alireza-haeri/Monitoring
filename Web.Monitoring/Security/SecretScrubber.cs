@@ -11,8 +11,11 @@ namespace Web.Monitoring.Security;
 /// </summary>
 public static class SecretScrubber
 {
-    /// <summary>What a masked value looks like. Sending it back means "leave it alone".</summary>
-    public const string Mask = "********";
+    /// <summary>
+    /// What a masked value looks like. Sending it back means "leave it alone": the panel shows the
+    /// mask, and a save that sends the mask back is read as "this field did not change".
+    /// </summary>
+    public const string Masked = "********";
 
     private static readonly string[] SecretKeys = { "password", "pwd", "credential" };
 
@@ -21,7 +24,7 @@ public static class SecretScrubber
     /// is not a key-value pair is passed through untouched, so a malformed string cannot make this
     /// throw - a scrubber that throws on the one string it was written for is worse than none.
     /// </summary>
-    public static string? Mask(string? connectionString)
+    public static string? Scrub(string? connectionString)
     {
         if (string.IsNullOrWhiteSpace(connectionString))
         {
@@ -44,7 +47,7 @@ public static class SecretScrubber
             {
                 if (key.Contains(secret, StringComparison.OrdinalIgnoreCase))
                 {
-                    parts[index] = key + "=" + Mask;
+                    parts[index] = key + "=" + Masked;
                     break;
                 }
             }
@@ -72,7 +75,7 @@ public static class SecretScrubber
             var key = part[..separator].Trim();
             var secret = SecretKeys.Any(candidate => key.Contains(candidate, StringComparison.OrdinalIgnoreCase));
 
-            if (secret && !string.Equals(part[(separator + 1)..].Trim(), Mask, StringComparison.Ordinal))
+            if (secret && !string.Equals(part[(separator + 1)..].Trim(), Masked, StringComparison.Ordinal))
             {
                 return true;
             }

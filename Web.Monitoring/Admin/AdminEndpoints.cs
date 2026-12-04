@@ -21,7 +21,7 @@ public static class AdminEndpoints
     /// What a masked secret looks like. Returning it in a response and accepting it in a request
     /// is how the panel avoids being the place a password is lost.
     /// </summary>
-    public const string Masked = "********";
+    public const string Masked = SecretScrubber.Masked;
 
     public static IEndpointRouteBuilder MapAdminPanel(this IEndpointRouteBuilder endpoints)
     {
@@ -149,7 +149,7 @@ public static class AdminEndpoints
                 name = project.Name,
                 enabled = project.Enabled,
                 sortOrder = project.SortOrder,
-                connectionString = SecretScrubber.Mask(project.ConnectionString),
+                connectionString = SecretScrubber.Scrub(project.ConnectionString),
                 database = ProjectConfig.NameFromConnectionString(project.ConnectionString),
                 hasStorageEngine = running is not null,
                 metricProbe = MaskProbe(project.MetricProbe),
@@ -536,7 +536,7 @@ public static class AdminEndpoints
         enabled = probe.Enabled,
         url = probe.Url,
         target = probe.Target,
-        token = string.IsNullOrEmpty(probe.Token) ? null : Masked,
+        token = string.IsNullOrEmpty(probe.Token) ? null : SecretScrubber.Masked,
         hasToken = !string.IsNullOrEmpty(probe.Token),
         intervalSeconds = probe.IntervalSeconds,
         initialDelaySeconds = probe.InitialDelaySeconds
