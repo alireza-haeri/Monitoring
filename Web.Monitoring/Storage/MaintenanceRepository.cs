@@ -22,6 +22,13 @@ public sealed class MaintenanceRepository
 {
     private const int MaxMessageLength = 900;
 
+    /// <summary>
+    /// How long the journal write is given once the host has begun shutting down. Long enough for
+    /// one <c>INSERT</c> on a database that is merely slow, short enough that a write which cannot
+    /// complete does not turn a shutdown into a hang.
+    /// </summary>
+    private static readonly TimeSpan JournalWriteBudget = TimeSpan.FromSeconds(20);
+
     private readonly string _connectionString;
     private readonly StorageOptions _storage;
     private readonly CapacityOptions _capacity;
@@ -621,11 +628,39 @@ public sealed class MaintenanceRepository
         return await ExecuteAsync(connection, null, sql, parameters, cancellationToken, scalar: true);
     }
 
+    /// <summary>
+    /// Writes one row to the maintenance journal.
+    /// </summary>
+    /// <param name="cancellationToken">The caller's token, honoured only for deciding whether a failure is worth reporting.</param>
+    /// <remarks>
+    /// <para>
+    /// The write does not inherit the caller's cancellation. A pass that was stopped mid-flight has
+    /// still earned its row - the journal exists to answer "what happened while nobody was
+    /// watching", and a host switched off part-way through a pass is the most interesting thing
+    /// that can happen to it. Inheriting the token made the write throw on the way in, so the
+    /// sentence the pass had just composed - "shutdown interrupted the pass" - was discarded, the
+    /// journal stayed empty, and the console went on reading "no pass yet" for a database that had
+    /// in fact been summarised.
+    /// </para>
+    /// <para>
+    /// The replacement token has a deadline of its own, so a write that cannot complete cannot hold
+    /// the shutdown open either.
+    /// </para>
+    /// </remarks>
     private async Task TryRecordRunAsync(CompactionRunSnapshot run, string kind, CancellationToken cancellationToken)
     {
+        using var lease = new CancellationTokenSource();
+        var token = cancellationToken;
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            lease.CancelAfter(JournalWriteBudget);
+            token = lease.Token;
+        }
+
         try
         {
-            await using var connection = await OpenAsync(cancellationToken);
+            await using var connection = await OpenAsync(token);
 
             await using (var command = new SqlCommand(MaintenanceSql.InsertRunSql, connection)
                          {
@@ -643,15 +678,20 @@ public sealed class MaintenanceRepository
                 command.Parameters.Add(Int64Parameter("@DurationMs", run.ElapsedMilliseconds));
                 command.Parameters.Add(StringParameter("@Message", run.Message ?? string.Empty));
 
-                await command.ExecuteNonQueryAsync(cancellationToken);
+                await command.ExecuteNonQueryAsync(token);
             }
 
-            await PruneRunLogAsync(connection, cancellationToken);
+            await PruneRunLogAsync(connection, token);
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             // The journal is evidence, not a dependency: failing to write it must not turn a
             // successful pass into a failed one.
+            //
+            // Keyed on the caller's token rather than the lease's, deliberately. When the host is
+            // going away, a journal write that failed is not news worth a line in the log - the
+            // write was attempted, and complaining about it on the way out would read as a fault
+            // in the monitor rather than in the shutdown.
             FaultLog.Report(
                 _logger,
                 "maintenance-run-log",

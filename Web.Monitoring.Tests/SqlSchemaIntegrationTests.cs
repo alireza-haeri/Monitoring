@@ -259,6 +259,66 @@ public sealed class SqlSchemaIntegrationTests : IAsyncLifetime
         Assert.Equal(CapacityLevel.Normal, snapshot.Level);
     }
 
+    /// <summary>
+    /// A pass the host switched off part-way through still writes its row to the journal.
+    /// </summary>
+    /// <remarks>
+    /// This is the assertion behind a question an operator actually asked: "I pressed Compact now
+    /// and then stopped the host - did it run?" The database said 1,167 summary rows and an empty
+    /// journal, so the answer was unreadable from the monitor itself.
+    /// <para>
+    /// The cause was the cancellation token. The pass was interrupted, so it composed the sentence
+    /// "shutdown interrupted the pass", and then wrote it to the journal with the token that had
+    /// already been cancelled - which threw on the way in, so the row never existed and the console
+    /// went on saying "no pass yet" forever. The journal is the evidence; a cancelled token must not
+    /// be allowed to destroy the evidence.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public async Task APassTheHostStoppedStillLeavesItsRowInTheJournal()
+    {
+        if (!Configured)
+        {
+            return;
+        }
+
+        await ExecuteAsync(MonitoringSchema.MaintenanceTablesSql);
+
+        var project = new ProjectConfig
+        {
+            Name = "schema-integration",
+            ConnectionString = new SqlConnectionStringBuilder(_server) { InitialCatalog = _database }.ConnectionString
+        };
+
+        var repository = new MaintenanceRepository(
+            project,
+            new StorageState(project.Capacity),
+            NullLogger<MaintenanceRepository>.Instance);
+
+        using var shutdown = new CancellationTokenSource();
+        shutdown.Cancel();
+
+        var run = await repository.EmergencyPurgeAsync(90d, shutdown.Token);
+
+        Assert.Equal(CompactionTrigger.Status.Partial, run.Status);
+
+        var rows = await QueryAsync("SELECT COUNT(*) AS runs FROM dbo.MaintenanceRuns");
+        var written = Convert.ToInt64(rows[0]["runs"], System.Globalization.CultureInfo.InvariantCulture);
+
+        Assert.Equal(1L, written);
+
+        // And the row says what happened, which is the whole point of keeping it.
+        var recorded = await QueryAsync("SELECT [Kind], [Status], [Message] FROM dbo.MaintenanceRuns");
+        var row = Assert.Single(recorded);
+
+        Assert.Equal("emergency-purge", Convert.ToString(row["Kind"], System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(CompactionTrigger.Status.Partial, Convert.ToString(row["Status"], System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Contains(
+            "interrupted",
+            Convert.ToString(row["Message"], System.Globalization.CultureInfo.InvariantCulture),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
     // -----------------------------------------------------------------------
     // Plumbing.
     // -----------------------------------------------------------------------

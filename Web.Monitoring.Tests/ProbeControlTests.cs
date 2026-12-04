@@ -326,4 +326,29 @@ public class ProbeControlTests
         Assert.False(ConfigJson.IsUnreadable<CapacityOptions>("{\"trimPercent\":80}"));
         Assert.False(ConfigJson.IsUnreadable<CapacityOptions>(null));
     }
+
+    /// <summary>
+    /// A probe is not sent through the machine's proxy unless someone asks for that.
+    /// </summary>
+    /// <remarks>
+    /// .NET's HTTP stack uses the system proxy by default, so with a VPN running the monitor's own
+    /// <c>/health</c> is asked of the proxy - which cannot answer for a <c>localhost</c> that only
+    /// exists on the machine running the monitor. The request hangs until it times out, and a
+    /// healthy monitor reports itself unhealthy. That happened, and turning the VPN off made the
+    /// symptom disappear, which is how it was traced.
+    /// <para>
+    /// The default is the whole fix, so it is what is asserted here. What this does not cover is the
+    /// wiring in <c>Program.cs</c> that reads the setting into the handler: that needs a running
+    /// host, and a test that rebuilt the registration would be testing its own copy of it.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public void AProbeDoesNotGoThroughTheMachinesProxyUnlessAskedTo()
+    {
+        Assert.False(new HostSettings().ProbeUseSystemProxy);
+
+        // And it is a setting, not a constant: an operator behind a proxy that a target genuinely
+        // needs has a way to say so without editing code.
+        Assert.True(new HostSettings { ProbeUseSystemProxy = true }.ProbeUseSystemProxy);
+    }
 }

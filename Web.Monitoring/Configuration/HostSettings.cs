@@ -31,6 +31,23 @@ public sealed class HostSettings
     /// <summary>How long a single request may take before it counts as a failed run.</summary>
     public int HttpTimeoutSeconds { get; set; } = 15;
 
+    /// <summary>
+    /// Whether a probe's request is allowed to go through the machine's proxy settings.
+    /// <para>
+    /// Off, and that default matters more than it looks. A VPN or a corporate client sets a
+    /// system proxy, .NET's HTTP stack honours it by default, and then the monitor's own
+    /// <c>/health</c> is asked of the proxy instead of of this process - which cannot answer for
+    /// a <c>localhost</c> that only exists on the machine running the monitor. The request hangs
+    /// until it times out, and a perfectly healthy monitor reports itself unhealthy.
+    /// </para>
+    /// <para>
+    /// The same applies to a monitored target: routing a health check through software that has
+    /// nothing to do with the target means the verdict depends on the desktop. Turn this on only
+    /// where a probe genuinely cannot reach its target except through a proxy.
+    /// </para>
+    /// </summary>
+    public bool ProbeUseSystemProxy { get; set; }
+
     /// <summary>Failed runs in a row before <c>/health</c> answers 503 instead of 200.</summary>
     public int UnhealthyAfterConsecutiveFailures { get; set; } = 3;
 

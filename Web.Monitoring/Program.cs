@@ -32,7 +32,23 @@ builder.Services.AddAuthorization();
 
 // The request timeout comes from configuration, so the client itself must not impose a second,
 // invisible one. It is read per call rather than at construction, for the same reason.
-builder.Services.AddHttpClient(ProbeHttpClient.ClientName, client => client.Timeout = Timeout.InfiniteTimeSpan);
+//
+// The handler is configured explicitly because the default is not neutral. SocketsHttpHandler
+// uses the machine's proxy settings unless told otherwise, so with a VPN or a corporate client
+// running, the monitor's own /health is asked of the proxy - which has no way to answer for a
+// localhost that exists only on this machine - and the request hangs until it times out. That
+// reads as "the monitor is unhealthy" and is nothing of the kind.
+builder.Services
+    .AddHttpClient(ProbeHttpClient.ClientName, client => client.Timeout = Timeout.InfiniteTimeSpan)
+    .ConfigurePrimaryHttpMessageHandler(sp => new SocketsHttpHandler
+    {
+        // Read from the registry rather than from IOptions: these settings live in the
+        // configuration database, so there is no IOptions<HostSettings> to bind, and the registry
+        // is what already serves every other reader of them. Resolved when the handler is first
+        // built - the first probe - which is long after the registry has been initialised, and a
+        // registry that has not been would hand back the defaults, which is "no proxy" anyway.
+        UseProxy = sp.GetRequiredService<ProjectRegistry>().Host.ProbeUseSystemProxy
+    });
 
 // ---------------------------------------------------------------- state and configuration
 
