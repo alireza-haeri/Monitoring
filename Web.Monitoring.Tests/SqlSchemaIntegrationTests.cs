@@ -1,4 +1,3 @@
-using System.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -379,23 +378,11 @@ public sealed class SqlSchemaIntegrationTests : IAsyncLifetime
         await ExecuteAsync(MaintenanceSql.EmergencyHealthSql, ("@BatchRows", 500), ("@Cutoff", cutoff));
         await ExecuteAsync(MaintenanceSql.PruneRunLogSql, ("@BatchRows", 500), ("@Cutoff", cutoff));
 
-        // And the journal write, which is the statement a pass depends on to say it happened.
-        await ExecuteAsync(MaintenanceSql.InsertRunSql, journalParameters(cutoff));
+        // The journal INSERT is not here. It takes ten typed parameters, and hand-building them
+        // would test the test rather than the statement: APassTheHostStoppedStillLeavesItsRowInTheJournal
+        // runs the real TryRecordRunAsync, which builds those parameters from a pass that actually
+        // happened. That is the proof this line could not have been.
     }
-
-    private static SqlParameter[] journalParameters(DateTime started) =>
-    [
-        new("@StartedAtUtc", SqlDbType.DateTime2) { Value = started },
-        new("@FinishedAtUtc", SqlDbType.DateTime2) { Value = started.AddSeconds(1) },
-        new("@Trigger", SqlDbType.NVarChar, 32) { Value = "startup" },
-        new("@Kind", SqlDbType.NVarChar, 32) { Value = "compaction" },
-        new("@Status", SqlDbType.NVarChar, 32) { Value = "completed" },
-        new("@RawDeleted", SqlDbType.BigInt) { Value = 0L },
-        new("@RollupsInserted", SqlDbType.BigInt) { Value = 0L },
-        new("@Spans", SqlDbType.Int) { Value = 0 },
-        new("@DurationMs", SqlDbType.BigInt) { Value = 0L },
-        new("@Message", SqlDbType.NVarChar, 1000) { Value = string.Empty }
-    ];
 
     // -----------------------------------------------------------------------
     // Plumbing.
