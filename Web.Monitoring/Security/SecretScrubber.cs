@@ -57,7 +57,7 @@ public static class SecretScrubber
         // configuration field is worth more than one that has been quietly reformatted.
         var scrubbed = string.Join(';', parts);
 
-        return connectionString.TrimEnd().EndsWith(';', StringComparison.Ordinal) ? scrubbed + ";" : scrubbed;
+        return connectionString.TrimEnd().EndsWith(";", StringComparison.Ordinal) ? scrubbed + ";" : scrubbed;
     }
 
     /// <summary>True when the value still carries something that looks like a password.</summary>
