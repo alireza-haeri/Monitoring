@@ -314,7 +314,7 @@ public static class AdminEndpoints
         // every target under a different name than the operator thinks they configured.
         if (targetName.IndexOf("://", StringComparison.Ordinal) >= 0)
         {
-            return Results.Json(new { status = "error", message = "a target's name is a label, not an address - give it a short name such as "api" and put the url in the Url field below it" }, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Json(new { status = "error", message = "a target's name is a label, not an address - give it a short name such as api and put the url in the Url field below it" }, statusCode: StatusCodes.Status400BadRequest);
         }
 
         var project = registry.Find(name);
