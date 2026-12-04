@@ -133,7 +133,7 @@ and the Grafana admin password. Never commit it."* و `.gitignore` در `main` �
 
 ---
 
-## ۴. `panel-4` «Monitor freshness» یکcollector را نمی‌دید
+## ۴. `panel-4` «Monitor freshness» یک collector را نمی‌دید
 
 فقط `dbo.MetricSamples` را می‌خواند. ولی این دو جدول را **دو collector متفاوت** می‌نویسند:
 `ApiMetricsCollectorService` و `HealthProbeService`. میزبانی که scrape‌ی متریکش خاموش باشد
@@ -237,10 +237,14 @@ and the Grafana admin password. Never commit it."* و `.gitignore` در `main` �
 
 ## ۹. گاردی که اضافه شد
 
-`grafana/tools/verify-dashboards.py` قبلاً **فقط** `schemaVersion 39` را می‌فهمید. روی یک
-فایل `dashboard.grafana.app/v2` یک داشبورد خالی می‌دید، هیچ مشکلی گزارش نمی‌کرد، و **build
-سبز می‌شد روی فایلی که هرگز نگاه نشده بود.** این همان شکستی است که خودِ اسکریپت در
-هدرِ خودش وعده‌ی جلوگیری از آن را می‌دهد.
+**دو گارد وجود داشت و هر دو یک نقص واحد داشتند.** `grafana/tools/verify-dashboards.py`
+و تست‌های `Web.Monitoring.Tests/GrafanaDashboardTests.cs` هر دو **فقط**
+`schemaVersion 39` را می‌فهمیدند. روی یک فایل `dashboard.grafana.app/v2` یک داشبورد
+خالی می‌دیدند، هیچ مشکلی گزارش نمی‌کردند، و **build سبز می‌شد روی فایلی که هرگز نگاه
+نشده بود.** این همان شکستی است که خودِ اسکریپت در هدرِ خودش وعده‌ی جلوگیری از آن را
+می‌دهد. تفاوت دو گارد: پایتون با یک هشدار و exit صفر رد می‌شد (یعنی بی‌صدا)، و
+تست‌های C# با «`miqat-monitoring.json` has no `uid`» می‌شکستند — یعنی این یکی لااقل
+صدایی کرد، ولی به قیمتِ قرمز شدن build روی دلیلی که به داشبورد ربطی نداشت.
 
 اضافه شد:
 
@@ -262,6 +266,8 @@ and the Grafana admin password. Never commit it."* و `.gitignore` در `main` �
 
 ### وضعیت فعلی گاردها
 
+اجرای محلی (بدون build، چون toolchain ‏.NET در این محیط نیست):
+
 ```
 check-delimiters.py     83 files: every delimiter balances
 check-sql.py            21 SQL constants clean
@@ -269,6 +275,17 @@ verify-dashboards.py    2 dashboard(s) verified   (۱ هشدار: datasource ت�
 check-admin-page.mjs    8 sections, signs in, creates a project
 bash -n build.sh        ok
 ```
+
+و آنچه CI روی کامیت `5670d7f` تولید کرد — هر سه job سبز:
+
+```
+schema against SQL Server     success
+full (ubuntu-latest)          success   Passed! Failed: 0, Passed: 502, Total: 502
+full (windows-latest)         success   Passed! Failed: 0, Passed: 502, Total: 502
+```
+
+۵۰۲ در برابر ۲۵۷ پیش از این کار: چون هر دو داشبورد حالا زیر همه‌ی theory‌ها خوانده
+می‌شوند (۵۶ + ۱۲ پنل)، شمار case‌ها چند برابر شد.
 
 ---
 
