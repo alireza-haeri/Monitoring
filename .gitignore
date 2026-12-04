@@ -44,6 +44,18 @@ secrets.json
 *.pfx
 *.p12
 
+# ---------------------------------------------------------------------------
+# The configuration database. It is created beside the monitor on the first run
+# and it holds, in plain text: every project's connection string including its
+# password, every probe's token, and the admin session signing key. The admin
+# panel masks a connection string when it displays one; the file on disk does
+# not. Running the app once is therefore enough to put all of it in the working
+# tree, where `git add -A` would have committed it.
+# ---------------------------------------------------------------------------
+App_Data/
+*.db-wal
+*.db-shm
+
 # Publish profiles carry server names and, for FTP/MSDeploy, credentials.
 Properties/PublishProfiles/
 *.pubxml
