@@ -34,6 +34,11 @@ public sealed class CapacityOptions
     /// Optional ceiling in megabytes, for the case where the database file is allowed to
     /// grow to 100 GB but the plan (or the neighbour on the same server) says 2 GB is all
     /// this monitor should ever take. Null means "whatever the file allows".
+    /// <para>
+    /// It stops being optional in one case: a file with <b>no growth limit at all</b>. There is
+    /// then nothing to take a percentage of, the ladder has no denominator, and this is the
+    /// only number that tells the engine how much room exists.
+    /// </para>
     /// </summary>
     public long? MaxDatabaseSizeMb { get; set; }
 
@@ -49,13 +54,6 @@ public sealed class CapacityOptions
     /// <summary>Fill level at which the oldest raw rows are deleted in batches, whatever the policy says.</summary>
     public int EmergencyPercent { get; set; } = 97;
 
-    /// <summary>How many emergency batches one cycle runs before it yields and measures again.</summary>
-    /// <summary>
-    /// How many emergency batches one cycle may run before it yields, measures again and
-    /// decides whether to carry on. Bounded so a runaway purge cannot hold the database in a
-    /// single long transaction-shaped loop: each batch commits, then the engine looks at the
-    /// measurement before committing to more.
-    /// </summary>
     /// <summary>
     /// How many emergency batches one cycle may run before it yields, measures again and decides
     /// whether to carry on. Bounded so a runaway purge cannot turn into one endless loop: every
@@ -99,7 +97,6 @@ public sealed class CapacityOptions
         }
     }
 
-    /// <summary>How many batches one emergency cycle may run, however the configuration is typed.</summary>
     /// <summary>How many batches one emergency cycle may run, however the configuration is typed.</summary>
     public int EmergencyBatchBudget => Math.Clamp(EmergencyMaxBatchesPerCycle, 1, 100_000);
 }

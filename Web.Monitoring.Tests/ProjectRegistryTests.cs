@@ -67,6 +67,45 @@ public sealed class ProjectRegistryTests : IDisposable
     }
 
     [Fact]
+    public async Task AProbeWithNoUrlSeedsOffRatherThanUnhealthy()
+    {
+        // appsettings.json carries no probe configuration any more, so on a first run the
+        // metrics scrape arrives here as a connection string and nothing else. Seeding it
+        // switched on would put an enabled probe with nowhere to call on /health, and /health
+        // reports that as a misconfiguration - the right verdict for an operator's mistake and
+        // the wrong one for a file that has not been filled in yet. A monitor that starts up
+        // Unhealthy over an empty section is one nobody believes any more.
+        var registry = new ProjectRegistry(
+            _store,
+            Options.Create(new MonitoringOptions
+            {
+                ConnectionString = "Server=localhost,1433;Database=monitoring;Trusted_Connection=True;TrustServerCertificate=True",
+                SelfHealth = new ProbeOptions { Url = "http://localhost:5214/health" }
+            }),
+            Options.Create(new StorageOptions()),
+            Options.Create(new CapacityOptions()),
+            Options.Create(new CompactionOptions()),
+            Options.Create(new RetentionOptions()),
+            NullLogger<ProjectRegistry>.Instance);
+
+        await registry.InitialiseAsync();
+
+        var project = Assert.Single(registry.Projects);
+
+        Assert.False(project.MetricProbe.Enabled);
+        Assert.False(project.MetricProbe.IsRunnable);
+        Assert.Empty(project.HealthTargets);
+
+        // Everything else about it is kept, so typing a url into the panel is the only edit
+        // needed to bring the scrape up.
+        Assert.Equal(60, project.MetricProbe.IntervalSeconds);
+
+        // And the probe that does have a url is untouched by any of this.
+        Assert.True(registry.Host.SelfHealth.Enabled);
+        Assert.Equal("http://localhost:5214/health", registry.Host.SelfHealth.Url);
+    }
+
+    [Fact]
     public async Task AnEditMadeInTheStoreReachesTheRegistryWithoutARestart()
     {
         var registry = Registry();

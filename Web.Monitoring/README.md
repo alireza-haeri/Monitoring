@@ -12,27 +12,22 @@ It is standalone: it references no other project, has exactly one dependency
 | Probe | What it calls | Where the result goes |
 |---|---|---|
 | `self-health` | this host's own `/health` | logs only - it proves the monitor is still listening |
-| `health:<Target>` | one `Monitoring:HealthTargets` entry per site | one row per attempt in `dbo.HealthChecks`, labelled with `Target` |
+| `health:<Target>` | one health target per site, added in the panel | one row per attempt in `dbo.HealthChecks`, labelled with `Target` |
 | `api-metrics` | the API's `/metrics` (Prometheus text) | one row per sample in `dbo.MetricSamples` |
 
 The health targets are a list, not a fixed set of probes: the same `HealthProbeService` runs
-once per entry, each with its own url, interval and start delay. Today it points at every part
-of the deployment, and each one answers for itself:
+once per entry, each with its own url, interval and start delay. They are added in the panel,
+one per site, and each one answers for itself:
 
-| Target | Url in the tracked file | Url in a deployment | Who answers |
-|---|---|---|---|
-| `api` | `http://localhost:5105/health` | `https://api.example.com/health` | the API: itself and its database |
-| `landing` | `http://localhost:5213/health` | `https://example.com/health` | the marketing site, from its own host |
-| `ui` | `http://localhost:5212/health.json` | `https://app.example.com/health.json` | a static file in the panel's `wwwroot` |
+| Target | Example url | Who answers |
+|---|---|---|
+| `api` | `https://api.example.com/health` | the API: itself and its database |
+| `landing` | `https://example.com/health` | the marketing site, from its own host |
+| `ui` | `https://app.example.com/health.json` | a static file in the panel's `wwwroot` |
 
-A deployment sets those addresses in the environment, one field at a time - a list cannot be
-replaced as a whole, so the tracked file stays the entry list:
-
-```jsonc
-Monitoring__HealthTargets__0__Url = https://api.example.com/health
-Monitoring__HealthTargets__1__Url = https://example.com/health
-Monitoring__HealthTargets__2__Url = https://app.example.com/health.json
-```
+Those three are also the shapes that cover almost everything a target answers with: a JSON
+health report, a static file, and anything else that answers 200 with a body a status can be
+read out of.
 
 **Why each site answers for itself.** The API used to call the panel and the landing page from
 inside its own `/health`, which cost twice: a marketing site that was down turned the API's
@@ -95,56 +90,61 @@ is never able to stop the monitor. `/health` reports the current state:
   Unhealthy.
 * a disabled probe is left out of the verdict entirely.
 * at startup the log lists every probe it is about to run, one `health:<Target>` line per
-  entry of `Monitoring:HealthTargets`. An entry without a `Target`, or one repeating a name
-  another entry already uses, is skipped with a warning instead of being stored ambiguously;
-  an empty `HealthTargets` list - what an old configuration section looks like after this
-  version - is called out as a warning, because it would leave `dbo.HealthChecks` silent.
+  health target the project has. A target without a `Target`, or one repeating a name another
+  already uses, is skipped with a warning instead of being stored ambiguously.
 * `self-health` counts any HTTP answer - including a 503 - as a successful run: it asks
   whether the host is listening, and the body's verdict already reports the failed probe.
   Counting the 503 as a failure too would report the same problem twice.
 
 ## Configuration
 
-Everything lives under the single `Monitoring` section of `appsettings.json`.
+Two places hold configuration, and the split is deliberate.
+
+**`appsettings.json` holds the four things that cannot live anywhere else.** It is read on the
+first run to give the configuration database something to start from; from then on the database
+is the source of truth and nothing in this file is consulted again.
 
 | Key | Meaning |
 |---|---|
 | `ConnectionString` | SQL Server database the probes write to. Keep the real value in `Monitoring__ConnectionString` (environment) or user secrets. |
 | `HttpTimeoutSeconds` | A slower answer than this is a failed run. |
 | `UnhealthyAfterConsecutiveFailures` | Failed runs in a row before `/health` answers 503. |
-| `SelfHealth` / `HealthTargets` / `ApiMetrics` | One block per probe; `HealthTargets` is a list with one entry per site, see below. |
+| `SelfHealth` | This host's own `/health`. It sits here rather than in the panel because it has to be reachable before anyone can sign in to configure it. |
 
-Each probe block:
+**Everything else lives in the configuration database and is edited from the panel** at
+`/admin`: the projects, their connection strings, their health targets and metrics scrape, and
+the whole of the storage, capacity, compaction and retention configuration. The defaults for
+all of it are in the option classes under `Configuration/` (`StorageOptions`, `CapacityOptions`,
+`CompactionOptions`, `RetentionOptions`), and every property carries the reasoning that used to
+be a comment beside its value in `appsettings.json`.
+
+A section left out of `appsettings.json` seeds **off**, not enabled-with-nothing-to-call: a
+monitor that starts up reporting itself unhealthy over an empty section trains whoever is on
+call to ignore it. The panel is where a probe gets a url, and that is where it gets switched on.
+
+A probe block - in the panel, or for `SelfHealth` in `appsettings.json`:
 
 | Key | Meaning |
 |---|---|
 | `Enabled` | `false` disables the probe without deleting the rest of its settings. |
 | `Url` | Absolute url to call. |
-| `Target` | Label stored on the health rows, and the name the probe reports under. Required by a `HealthTargets` entry; an entry without one is ignored at startup with a warning, and a repeated name is refused, because rows that share a name cannot be told apart. |
+| `Target` | Label stored on the health rows, and the name the probe reports under. Required by a health target; one without it is ignored at startup with a warning, and a repeated name is refused, because rows that share a name cannot be told apart. |
 | `Token` | Sent as the `X-Metrics-Token` header on every call this probe makes. Set it when the API protects `/metrics` (`Metrics__Token`); empty for a probe that calls an open endpoint. `/health` never asks for a token. |
 | `IntervalSeconds` | How often the probe runs. Never below 5 seconds - the API rate limits 120 requests per minute per IP. |
 | `InitialDelaySeconds` | **The stagger.** How long this probe waits before its first run. |
 
 ### Adding a site
 
-Append an entry to `Monitoring:HealthTargets` and restart the monitor:
-
-```jsonc
-{
-  "Enabled": true,
-  "Target": "reports",              // the label stored in dbo.HealthChecks
-  "Url": "https://reports.example.com/health",
-  "IntervalSeconds": 60,
-  "InitialDelaySeconds": 60           // keep it out of step with the others
-}
-```
+Add the target in the panel: the project, then its health targets. No restart and no edit to a
+tracked file - the registry re-reads the configuration database every `ConfigPollSeconds`,
+starts the new probe, and the probes already running are untouched.
 
 The probe appears as `health:reports` on the monitor's own `/health`, as a new value in
 Grafana's `$target` dropdown, and in the "service status timeline" panels without any change
-to the dashboard - those read the stored report body, whatever it contains. A deployment sets
-the entry through the environment one field at a time, e.g.
-`Monitoring__HealthTargets__0__Url`; a whole-list override is not possible that way, so the
-tracked file stays the shape a new site is added to.
+to the dashboard - those read the stored report body, whatever it contains.
+
+A `Target` is required and may not repeat inside one project: rows that share a name could not
+be told apart afterwards, so an entry without one is refused rather than stored nameless.
 
 What one attempt stores is the same for every target:
 
@@ -170,30 +170,24 @@ subscriptions, payroll volume - so a deployment that exposes the API to the inte
 that value in the environment; a `Token` of `""` on both sides is the local default and means
 the endpoint is open.
 
-```jsonc
-// the API  -> Metrics__Token
-// Monitor  -> Monitoring__ApiMetrics__Token, the same secret
-"ApiMetrics": { "Url": "https://api.example.com/metrics", "Token": "the-shared-secret" }
-```
+The same secret goes in the project's metrics probe in the panel, in its `Token` field. It is
+stored in the configuration database, not in a tracked file.
 
-The secret belongs in the environment or in user secrets, never in the committed
-`appsettings.json`. A probe that sends no token to a protected endpoint reports a failed run
-every interval, and the panel that shows it is the *Monitor freshness* tile: it stops moving.
+A probe that sends no token to a protected endpoint reports a failed run every interval, and
+the panel that shows it is the *Monitor freshness* tile: it stops moving.
 
 ### Keeping the probes apart
 
 In a deployment the sites the monitor watches usually sit on one IIS server, and both API
-probes call the API, so every probe gets a different `InitialDelaySeconds`. The tracked file
-uses a 20-second step:
+probes call the API, so every probe gets a different `InitialDelaySeconds`. A 20-second step
+is the usual shape:
 
-```jsonc
-"HealthTargets": [
-  { "Target": "the API",        "IntervalSeconds": 60, "InitialDelaySeconds": 0  },
-  { "Target": "the landing site", "IntervalSeconds": 60, "InitialDelaySeconds": 20 },
-  { "Target": "the panel",         "IntervalSeconds": 60, "InitialDelaySeconds": 40 }
-],
-"ApiMetrics": { "IntervalSeconds": 60, "InitialDelaySeconds": 60 }
-```
+| Probe | `IntervalSeconds` | `InitialDelaySeconds` |
+|---|---|---|
+| the API health target | 60 | 0 |
+| the landing site | 60 | 20 |
+| the panel | 60 | 40 |
+| the metrics scrape | 60 | 60 |
 
 With equal intervals they stay in that order forever. If you change one interval, keep the
 differences from being multiples of the shorter one, otherwise they drift back into step -

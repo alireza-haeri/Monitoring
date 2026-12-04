@@ -162,7 +162,8 @@ if (registry.Projects.Count == 0)
 {
     app.Logger.LogWarning(
         "No projects are configured, so nothing is being watched and nothing will be written. "
-        + "Add one under /admin, or put a project in appsettings.json before the first start.");
+        + "Add one under /admin: projects, their connection strings and their probes live in the "
+        + "configuration database, not in appsettings.json.");
 }
 
 if (!registry.UsingConfigDatabase)

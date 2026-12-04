@@ -14,9 +14,9 @@ public sealed class ProbeOptions
 
     /// <summary>
     /// Label stored on the health rows this probe writes, so several targets can share one
-    /// database. Required by a <c>Monitoring:HealthTargets</c> entry and ignored by the
-    /// probes that do not write health rows; an entry without it is skipped at startup,
-    /// because rows that carry no name could not be told apart afterwards.
+    /// database. Required by a health target and ignored by the probes that do not write
+    /// health rows; a target without it is skipped at startup, because rows that carry no
+    /// name could not be told apart afterwards.
     /// </summary>
     public string? Target { get; set; }
 
@@ -34,6 +34,11 @@ public sealed class ProbeOptions
     /// what keeps two of them from calling the same host at the same moment: health targets
     /// in a deployment usually live on one IIS server, so their delays (and the metrics
     /// probe's) must not line up.
+    /// <para>
+    /// Any values work as long as <b>none is a multiple of a shorter interval</b> - two delays of
+    /// 20 and 60 seconds drift back into step every minute, which is exactly the alignment
+    /// this setting exists to avoid.
+    /// </para>
     /// </summary>
     public int InitialDelaySeconds { get; set; }
 

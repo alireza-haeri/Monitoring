@@ -271,16 +271,47 @@ public sealed class ProjectRegistry
 
         return new HostSettings
         {
-            SelfHealth = options.SelfHealth,
+            SelfHealth = Seedable(options.SelfHealth),
             HttpTimeoutSeconds = options.HttpTimeoutSeconds,
             UnhealthyAfterConsecutiveFailures = options.UnhealthyAfterConsecutiveFailures
         };
     }
 
     /// <summary>
+    /// A probe as it is seeded or fallen back to: exactly as written when it has somewhere to
+    /// call, and switched off when it does not.
+    /// <para>
+    /// The distinction matters because <c>/health</c> reports an enabled probe with no url as a
+    /// misconfiguration - which is the right verdict for an operator's mistake, and the wrong one
+    /// for a configuration file that has simply not been filled in yet. A monitor that starts up
+    /// Unhealthy because a section is empty trains whoever is on call to ignore it.
+    /// </para>
+    /// <para>
+    /// The rest of the probe is kept, so typing a url into the panel is the only edit needed to
+    /// bring it up.
+    /// </para>
+    /// </summary>
+    private static ProbeOptions Seedable(ProbeOptions probe) =>
+        probe.HasUrl
+            ? probe
+            : new ProbeOptions
+            {
+                Enabled = false,
+                Target = probe.Target,
+                Token = probe.Token,
+                IntervalSeconds = probe.IntervalSeconds,
+                InitialDelaySeconds = probe.InitialDelaySeconds
+            };
+
+    /// <summary>
     /// One project built from appsettings: the connection string this host was configured with,
     /// its metrics scrape and its health targets. This is both the seed for an empty configuration
     /// database and the fallback when there is none to read.
+    /// <para>
+    /// appsettings.json deliberately holds no project beyond this one and no probe configuration
+    /// beyond what is written there: the panel owns projects, targets and every engine setting.
+    /// A section that is absent simply seeds off, which is why <see cref="Seedable"/> exists.
+    /// </para>
     /// </summary>
     private List<ProjectConfig> BuildFallbackProjects()
     {
@@ -290,8 +321,8 @@ public sealed class ProjectRegistry
         {
             Name = ProjectConfig.NameFromConnectionString(options.ConnectionString),
             ConnectionString = options.ConnectionString,
-            MetricProbe = options.ApiMetrics,
-            HealthTargets = options.HealthTargets.ToList(),
+            MetricProbe = Seedable(options.ApiMetrics),
+            HealthTargets = options.HealthTargets.Select(Seedable).ToList(),
             Storage = _storage.Value,
             Capacity = _capacity.Value,
             Compaction = _compaction.Value,

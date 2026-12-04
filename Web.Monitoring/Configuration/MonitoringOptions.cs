@@ -39,6 +39,17 @@ public sealed class MonitoringOptions
     /// <c>dbo.HealthChecks</c> under its <see cref="ProbeOptions.Target"/>. The list is what
     /// the runner turns into one probe per site at startup: adding a fourth site is an entry
     /// here, not a class in this project.
+    /// <para>
+    /// The panel is where these are added and edited in a deployment; this section exists so a
+    /// first run has something to start from. Three shapes cover almost everything a target
+    /// answers with: an endpoint that returns a JSON health report (<c>/health</c>), a static
+    /// file served by the host (<c>/health.json</c>), and anything else that answers 200 with a
+    /// body a status can be read out of.
+    /// </para>
+    /// <para>
+    /// A site that answers for itself is the point: an API that is down never hides the sites,
+    /// and the sites never make the API look unhealthy.
+    /// </para>
     /// </summary>
     public List<ProbeOptions> HealthTargets { get; set; } = new();
 
