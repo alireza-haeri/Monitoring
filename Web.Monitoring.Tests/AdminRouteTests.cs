@@ -83,6 +83,10 @@ public class AdminRouteTests : IAsyncLifetime
         builder.Services.AddSingleton<AdminAuthService>();
         builder.Services.AddRazorPages();
 
+        // The page's pipeline needs the authorization services, and the host resolves them while
+        // it starts. Without this the tests would fail before a single request was made.
+        builder.Services.AddAuthorization();
+
         _app = builder.Build();
 
         // The page and its data are mapped separately, which is the arrangement these tests exist

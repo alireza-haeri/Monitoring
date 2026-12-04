@@ -23,6 +23,12 @@ builder.Services.Configure<AdminOptions>(builder.Configuration.GetSection(AdminO
 // projects would mean two deployments of one thing.
 builder.Services.AddRazorPages();
 
+// The Razor Pages pipeline puts an authorization middleware in front of every page, and that
+// middleware is constructed from the service collection when the host starts. Nothing else here
+// registers it, so without this line the host does not start at all - which is a worse failure
+// than a broken page, because it takes the probes down with it.
+builder.Services.AddAuthorization();
+
 // The request timeout comes from configuration, so the client itself must not impose a second,
 // invisible one. It is read per call rather than at construction, for the same reason.
 builder.Services.AddHttpClient(ProbeHttpClient.ClientName, client => client.Timeout = Timeout.InfiniteTimeSpan);
