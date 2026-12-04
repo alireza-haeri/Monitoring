@@ -333,6 +333,15 @@ public static class AdminEndpoints
             return Results.Json(new { status = "error", message = "a target needs a name with no spaces; every row it writes is stored under it" }, statusCode: StatusCodes.Status400BadRequest);
         }
 
+        // The name is the label stored in every HealthChecks row, not an address. Putting a url
+        // there is the one mistake this form invites, and it costs an afternoon: the probe then
+        // logs "Probe health:Api/http://host:5105/health" and the dashboard groups every row of
+        // every target under a different name than the operator thinks they configured.
+        if (targetName.IndexOf("://", StringComparison.Ordinal) >= 0)
+        {
+            return Results.Json(new { status = "error", message = "a target's name is a label, not an address - give it a short name such as "api" and put the url in the Url field below it" }, statusCode: StatusCodes.Status400BadRequest);
+        }
+
         var project = registry.Find(name);
         if (project is null)
         {

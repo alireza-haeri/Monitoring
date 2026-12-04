@@ -263,6 +263,184 @@ const click = async (element, event) => {
     }
 }
 
+// ---------------------------------------------------------------- signed in, with a project
+//
+// The panel is eight sections deep and every one of them is built by hand, so a section that
+// throws leaves the operator staring at a half-drawn page with no error. This walks all of them
+// and then drives the two forms that read their fields by property name rather than by position -
+// the ones that silently post the wrong number when the layout changes.
+
+{
+    const calls = [];
+    const configured = {
+        name: "billing",
+        enabled: true,
+        sortOrder: 0,
+        database: "MonitoringBilling",
+        connectionString: "Server=localhost,1433;Database=MonitoringBilling;TrustServerCertificate=True",
+        metricProbe: { enabled: true, url: "http://localhost:5105/metrics", intervalSeconds: 60, initialDelaySeconds: 5, hasToken: false },
+        healthTargets: [
+            { target: "api", url: "http://localhost:5105/health", intervalSeconds: 60, initialDelaySeconds: 0, enabled: true },
+            { target: "ui", url: "http://localhost:5212/health", intervalSeconds: 120, initialDelaySeconds: 10, enabled: true }
+        ],
+        retention: {
+            enabled: true,
+            minimumRawMinutes: 30,
+            tightenUnderPressure: true,
+            rules: [{ name: "instant", pattern: "*_in_flight", rawRetentionMinutes: 60, levels: [{ bucketMinutes: 60, retentionDays: 2 }] }]
+        },
+        storage: { spanMinutes: 5, maxSpanMinutes: 1440, maxRowsPerTransaction: 5000 },
+        capacity: { enabled: true, budgetTargetPercent: 75, trimPercent: 85, healthOnlyPercent: 93, emergencyPercent: 97, pollMinutes: 5 },
+        compaction: { enabled: true, runAtHoursUtc: [2, 8, 14, 20] },
+        storageState: {
+            writeFaults: 0,
+            metricWritesPaused: false,
+            capacity: { usedMb: 812, maxMb: 2048, usedPercentOfMax: 39.6, level: "normal" },
+            lastCompaction: { status: "completed", trigger: "schedule" }
+        }
+    };
+
+    const dom = render(page({ __SIGNED_IN__: "true", __USERNAME__: "admin", __CSRF__: "token" }), window => {
+        window.fetch = (url, options) => {
+            const method = options?.method ?? "GET";
+            calls.push({ url: String(url), method, body: options?.body });
+
+            const payload = String(url).includes("/admin/api/state")
+                ? {
+                    status: "ok",
+                    projects: [configured],
+                    probes: [],
+                    audit: [{ atUtc: "2026-12-03T04:20:00Z", actor: "admin", action: "login", detail: "session until 2026-12-03 16:20" }],
+                    runningProbes: 4,
+                    runningProjects: ["billing"],
+                    host: {
+                        selfHealth: { enabled: true, url: "http://localhost:5214/health", intervalSeconds: 60, initialDelaySeconds: 10 },
+                        httpTimeoutSeconds: 15,
+                        unhealthyAfterConsecutiveFailures: 3,
+                        configPollSeconds: 20,
+                        watchdogPollSeconds: 60,
+                        watchdogStaleFactor: 4,
+                        sessionHours: 12,
+                        loginMaxAttempts: 5,
+                        loginLockMinutes: 15
+                    }
+                }
+                : { status: "ok" };
+
+            return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(payload) });
+        };
+    });
+
+    await settleAsync();
+
+    const document = dom.window.document;
+    const app = document.getElementById("app");
+
+    // Every project option must not claim to be selected: setting the attribute to the string
+    // "null" marks all of them, and the browser then shows the first one whatever was picked.
+    const options = [...document.querySelectorAll("select option")];
+
+    if (options.length > 1 && options.filter(option => option.hasAttribute("selected")).length !== 1) {
+        problems.push(
+            `${options.filter(option => option.hasAttribute("selected")).length} of ${options.length} project options are marked selected, `
+            + "so the switcher shows the wrong project");
+    }
+
+    const navItems = [...document.querySelectorAll(".nav-item")].filter(item => item.textContent.trim() !== "New project");
+    const expected = ["Overview", "Probes", "Retention", "Capacity", "Writing", "Compaction", "Host", "Activity"];
+
+    for (const label of expected) {
+        const item = navItems.find(candidate => candidate.textContent.trim() === label);
+
+        if (!item) {
+            problems.push(`there is no ${label} section in the navigation`);
+            continue;
+        }
+
+        const before = problems.length;
+        await click(item, new dom.window.MouseEvent("click", { bubbles: true }));
+
+        if (problems.length > before) continue;
+
+        const rendered = document.querySelectorAll(".card, table.data, .banner");
+
+        if (rendered.length === 0) {
+            problems.push(`the ${label} section rendered nothing`);
+        }
+
+        // The capacity meter is the one number an operator looks at first; a section that renders
+        // its settings without it has lost the point of existing.
+        if (label === "Capacity" && !document.querySelector(".meter > i")) {
+            problems.push("the Capacity section has no meter, so how full the database is cannot be seen at a glance");
+        }
+
+        if (label === "Activity" && !document.querySelector("table.data")) {
+            problems.push("the Activity section has no table, so nothing that has been changed can be seen");
+        }
+    }
+
+    // Host: every field is read by the property it is tagged with, so the posted body has to carry
+    // all of them under the names the endpoint expects.
+    await click(navItems.find(item => item.textContent.trim() === "Host"), new dom.window.MouseEvent("click", { bubbles: true }));
+
+    const timeout = document.querySelector('input[data-property="httpTimeoutSeconds"]');
+
+    if (!timeout) {
+        problems.push("the Host section has no field tagged httpTimeoutSeconds");
+    } else {
+        timeout.value = "22";
+        calls.length = 0;
+
+        const save = button(document, "Save");
+        await click(save, new dom.window.MouseEvent("click", { bubbles: true }));
+
+        const posted = calls.find(call => call.method === "POST" && call.url.includes("/admin/api/host"));
+
+        if (!posted) {
+            problems.push("saving the Host section did not post to /admin/api/host");
+        } else {
+            let body = {};
+            try { body = JSON.parse(posted.body); } catch { /* not json */ }
+
+            if (body.httpTimeoutSeconds !== 22) {
+                problems.push(`the host timeout was posted as ${body.httpTimeoutSeconds}, not 22 - the fields are being read by position`);
+            }
+
+            for (const key of ["selfHealth", "configPollSeconds", "watchdogPollSeconds", "sessionHours", "loginMaxAttempts"]) {
+                if (body[key] === undefined) problems.push(`the host payload is missing ${key}`);
+            }
+        }
+    }
+
+    // Password: the endpoint this used to break. The panel has to send both fields under the
+    // names the request record binds to.
+    const current = document.querySelector('input[data-property="currentPassword"]');
+    const next = document.querySelector('input[data-property="newPassword"]');
+
+    if (!current || !next) {
+        problems.push("the Host section has no password fields tagged currentPassword and newPassword");
+    } else {
+        current.value = "the-old-one";
+        next.value = "a-new-long-one";
+        calls.length = 0;
+
+        await click(button(document, "Change password"), new dom.window.MouseEvent("click", { bubbles: true }));
+
+        const posted = calls.find(call => call.method === "POST" && call.url.includes("/admin/api/password"));
+
+        if (!posted) {
+            problems.push("changing the password did not post to /admin/api/password");
+        } else {
+            let body = {};
+            try { body = JSON.parse(posted.body); } catch { /* not json */ }
+
+            if (body.currentPassword !== "the-old-one" || body.newPassword !== "a-new-long-one") {
+                problems.push("the password change posted the wrong fields");
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- report
 
 if (problems.length > 0) {

@@ -1,3 +1,5 @@
+using Web.Monitoring.Diagnostics;
+
 namespace Web.Monitoring.Storage;
 
 /// <summary>
@@ -197,7 +199,7 @@ public sealed class MaintenanceRepository
             status = CompactionTrigger.Status.Failed;
             messages.Add(exception.Message);
 
-            _logger.LogError(exception, "Maintenance pass ({Trigger}) failed.", trigger);
+            FaultLog.Report(_logger, PassKey(trigger), exception, "Maintenance pass ({Trigger}) failed.", trigger);
             _state.ReportError("compaction", exception.Message);
         }
 
@@ -629,9 +631,19 @@ public sealed class MaintenanceRepository
         {
             // The journal is evidence, not a dependency: failing to write it must not turn a
             // successful pass into a failed one.
-            _logger.LogWarning(exception, "The maintenance run could not be recorded in dbo.MaintenanceRuns.");
+            FaultLog.Report(
+                _logger,
+                "maintenance-run-log",
+                exception,
+                "The maintenance run could not be recorded in dbo.MaintenanceRuns.");
         }
     }
+
+    /// <summary>
+    /// The key a repeating pass failure is filed under, per trigger: a scheduled pass failing every
+    /// hour and an on-demand one failing on click are different faults and get different reports.
+    /// </summary>
+    private static string PassKey(string trigger) => "maintenance-pass:" + trigger;
 
     private async Task PruneRunLogAsync(SqlConnection connection, CancellationToken cancellationToken)
     {

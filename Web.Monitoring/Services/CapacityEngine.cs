@@ -1,3 +1,5 @@
+using Web.Monitoring.Diagnostics;
+
 namespace Web.Monitoring.Services;
 
 /// <summary>
@@ -22,6 +24,7 @@ public sealed class CapacityEngine : BackgroundService
     private readonly StorageState _state;
     private readonly CapacityOptions _options;
     private readonly CompactionOptions _compaction;
+    private readonly string _projectName;
     private readonly ILogger<CapacityEngine> _logger;
 
     public CapacityEngine(ProjectStorage project, ILogger<CapacityEngine> logger)
@@ -33,6 +36,7 @@ public sealed class CapacityEngine : BackgroundService
         _state = project.State;
         _options = project.Project.Capacity;
         _compaction = project.Project.Compaction;
+        _projectName = project.Project.Name;
         _logger = logger;
     }
 
@@ -65,6 +69,12 @@ public sealed class CapacityEngine : BackgroundService
         }
     }
 
+    /// <summary>
+    /// The key an unreachable database is filed under. Per project, because one project's database
+    /// being down is not another project's business and must not silence its report.
+    /// </summary>
+    private static string UnreachableKey(string projectName) => "capacity:" + projectName;
+
     private async Task MeasureAndReactAsync(CancellationToken cancellationToken)
     {
         CapacitySnapshot snapshot;
@@ -84,7 +94,9 @@ public sealed class CapacityEngine : BackgroundService
             _state.ReportCapacityUnavailable(DateTimeOffset.UtcNow);
             _state.ReportError("capacity", exception.Message);
 
-            _logger.LogWarning(
+            FaultLog.Report(
+                _logger,
+                UnreachableKey(_projectName),
                 exception,
                 "The database could not be measured; the previous reading stands and the next attempt is in {Interval}.",
                 _options.PollInterval.TotalMinutes);
@@ -93,6 +105,7 @@ public sealed class CapacityEngine : BackgroundService
         }
 
         _state.ReportCapacity(snapshot);
+        FaultLog.Recovered(_logger, UnreachableKey(_projectName));
 
         switch (snapshot.Level)
         {

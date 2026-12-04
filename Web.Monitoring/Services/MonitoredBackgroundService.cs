@@ -1,3 +1,5 @@
+using Web.Monitoring.Diagnostics;
+
 namespace Web.Monitoring.Services;
 
 /// <summary>
@@ -103,6 +105,11 @@ public abstract class MonitoredBackgroundService : BackgroundService
                 else
                 {
                     _state.RecordSuccess(Name, elapsed, outcome.HttpStatusCode, outcome.Message);
+
+                    // Only the success path knows the loop is working again, and only a line that
+                    // says so tells an operator the fault they stopped seeing was fixed rather
+                    // than simply stopped being logged.
+                    FaultLog.Recovered(Logger, Name);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -119,7 +126,12 @@ public abstract class MonitoredBackgroundService : BackgroundService
 
                 _state.RecordFailure(Name, elapsed, null, exception.Message);
 
-                Logger.LogError(
+                // One dead database used to mean one sixty-line stack trace per probe per
+                // interval, forever. The first failure is reported in full, the same failure after
+                // it is one line every fifteen minutes, and the recovery is a line of its own.
+                FaultLog.Report(
+                    Logger,
+                    Name,
                     exception,
                     "Probe {Probe} failed; the next attempt is in {Delay:0.#}s.",
                     Name, ProbeBackoff.NextDelay(_state.FailureCount(Name), options.Interval).TotalSeconds);

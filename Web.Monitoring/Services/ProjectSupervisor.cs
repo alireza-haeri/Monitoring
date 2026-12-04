@@ -92,7 +92,7 @@ public sealed class ProjectSupervisor : BackgroundService
     {
         foreach (var key in _probes.Keys.ToArray())
         {
-            await StopProbeAsync(key);
+            await StopProbeAsync(key, StopReason.Shutdown);
         }
 
         foreach (var name in _projects.Keys.ToArray())
@@ -112,7 +112,7 @@ public sealed class ProjectSupervisor : BackgroundService
     {
         var descriptor = _registry.DesiredProbes().FirstOrDefault(probe => probe.Key == key);
 
-        await StopProbeAsync(key);
+        await StopProbeAsync(key, StopReason.Restart);
 
         if (descriptor is null)
         {
@@ -133,7 +133,7 @@ public sealed class ProjectSupervisor : BackgroundService
         {
             if (!wanted.Contains(key))
             {
-                await StopProbeAsync(key);
+                await StopProbeAsync(key, StopReason.Configuration);
             }
         }
 
@@ -217,7 +217,7 @@ public sealed class ProjectSupervisor : BackgroundService
         }
     }
 
-    private async Task StopProbeAsync(string key)
+    private async Task StopProbeAsync(string key, StopReason reason)
     {
         if (!_probes.TryRemove(key, out var running))
         {
@@ -244,7 +244,27 @@ public sealed class ProjectSupervisor : BackgroundService
             running.Cancellation.Dispose();
         }
 
-        _logger.LogInformation("Probe {Probe} stopped: it is no longer in the configuration.", key);
+        _logger.LogInformation(
+            "Probe {Probe} stopped ({Reason}).",
+            key,
+            reason switch
+            {
+                StopReason.Configuration => "it is no longer in the configuration",
+                StopReason.Shutdown => "the host is shutting down",
+                _ => "the watchdog is restarting it"
+            });
+    }
+
+    /// <summary>
+    /// Why a probe was stopped. The three reasons look identical from the outside - the loop ends,
+    /// the row disappears - and logging the wrong one sends an operator hunting for a configuration
+    /// change nobody made.
+    /// </summary>
+    private enum StopReason
+    {
+        Configuration,
+        Shutdown,
+        Restart
     }
 
     private async Task StartProjectAsync(ProjectConfig project)

@@ -1,3 +1,5 @@
+using Web.Monitoring.Diagnostics;
+
 namespace Web.Monitoring.Services;
 
 /// <summary>
@@ -163,9 +165,22 @@ public sealed class HealthProbeService : MonitoredBackgroundService
         }
         catch (Exception writeException) when (!cancellationToken.IsCancellationRequested)
         {
-            Logger.LogError(writeException, "The unreachable health row could not be stored.");
+            // The target is already down and the database is already refusing writes. Two faults
+            // in one cycle, each of them repeating every interval: the first is reported in full
+            // and the rest arrive as one line every fifteen minutes.
+            FaultLog.Report(
+                Logger,
+                UnreachableKey(_projectName, _target),
+                writeException,
+                "The unreachable health row could not be stored.");
         }
     }
+
+    /// <summary>
+    /// The key a project's failed health write is filed under: per target, because one target's
+    /// database being unreachable must not silence another target's report.
+    /// </summary>
+    private static string UnreachableKey(string projectName, string target) => "health-write:" + projectName + ":" + target;
 
     private static int ToMilliseconds(TimeSpan duration) => (int)Math.Round(duration.TotalMilliseconds);
 }

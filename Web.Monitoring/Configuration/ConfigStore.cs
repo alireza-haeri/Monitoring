@@ -538,7 +538,13 @@ public sealed class ConfigStore
         Add(command, "@at", Now());
         Add(command, "@actor", actor);
         Add(command, "@action", action);
-        Add(command, "@detail", detail);
+
+        // The column is NOT NULL with an empty-string default, and an operation with nothing to
+        // say - changing a password, for one - has nothing to say. Passing null here failed the
+        // insert and turned a successful password change into a 500, after the new hash was
+        // already stored: the change took effect and the operator was told it had not.
+        Add(command, "@detail", detail ?? string.Empty);
+
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
