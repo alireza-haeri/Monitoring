@@ -22,7 +22,7 @@ namespace Web.Monitoring.Tests;
 /// their positions live on the layout rows rather than on the panels. A checker written against
 /// the first shape reads the second as an empty dashboard: it finds no panels, reports nothing,
 /// and the build goes green over a file nobody looked at. So everything below normalises first
-/// and then checks, and <see cref="Normalize"/> is the only place that knows the difference.
+/// and then checks, and the two normalisers are the only places that know the difference.
 /// </para>
 /// </summary>
 public class GrafanaDashboardTests
@@ -68,6 +68,8 @@ public class GrafanaDashboardTests
         IReadOnlySet<string> Variables,
         IReadOnlySet<string> Datasources,
         IReadOnlyList<LayoutRow> LayoutRows);
+
+    private sealed record DashboardFile(string Name, string Json);
 
     private static IReadOnlyList<DashboardFile> Load()
     {
@@ -123,7 +125,43 @@ public class GrafanaDashboardTests
             "see what they are meant to check.");
     }
 
-    // ------------------------------------------------------------------ normalisation
+    // ------------------------------------------------------------------ json readers
+    //
+    // Every reader below takes the parent and the property name and reports success through its
+    // return value. They deliberately avoid nullable JsonElement plus a pattern match: whether
+    // `is { } x` on a JsonElement? binds x as JsonElement or as JsonElement? is the kind of
+    // detail that costs a round trip through CI to discover, and it buys nothing here.
+
+    private static bool TryObject(JsonElement parent, string property, out JsonElement value)
+    {
+        value = default;
+        return parent.ValueKind == JsonValueKind.Object
+               && parent.TryGetProperty(property, out value)
+               && value.ValueKind == JsonValueKind.Object;
+    }
+
+    private static bool TryArray(JsonElement parent, string property, out JsonElement value)
+    {
+        value = default;
+        return parent.ValueKind == JsonValueKind.Object
+               && parent.TryGetProperty(property, out value)
+               && value.ValueKind == JsonValueKind.Array;
+    }
+
+    private static string? StringOf(JsonElement element, string property)
+        => element.ValueKind == JsonValueKind.Object
+           && element.TryGetProperty(property, out var value)
+           && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static int Int(JsonElement element, string property)
+        => element.ValueKind == JsonValueKind.Object
+           && element.TryGetProperty(property, out var value)
+           && value.ValueKind == JsonValueKind.Number
+           && value.TryGetInt32(out var number)
+            ? number
+            : 0;
 
     /// <summary>
     /// The two formats are told apart by <c>apiVersion</c>, which is present on a v2 export and
@@ -142,19 +180,21 @@ public class GrafanaDashboardTests
                && apiVersion.StartsWith("dashboard.grafana.app/", StringComparison.Ordinal);
     }
 
+    // ------------------------------------------------------------------ normalisation
+
     private static Dashboard NormalizeV39(string name, JsonElement document)
     {
         var panels = new List<Panel>();
 
-        if (ArrayOf(document, "panels") is { } array)
+        if (TryArray(document, "panels", out var panelArray))
         {
-            foreach (var panel in array.Value.EnumerateArray())
+            foreach (var panel in panelArray.EnumerateArray())
             {
                 var queries = new List<string>();
 
-                if (ArrayOf(panel, "targets") is { } targets)
+                if (TryArray(panel, "targets", out var targets))
                 {
-                    foreach (var target in targets.Value.EnumerateArray())
+                    foreach (var target in targets.EnumerateArray())
                     {
                         var sql = StringOf(target, "rawSql");
                         if (sql is not null)
@@ -164,11 +204,12 @@ public class GrafanaDashboardTests
                     }
                 }
 
-                var grid = ObjectOf(panel, "gridPos");
-                var boxes = grid is { } position
-                    ? new[] { new Box(Int(position.Value, "x"), Int(position.Value, "y"),
-                                      Int(position.Value, "w"), Int(position.Value, "h")) }
-                    : Array.Empty<Box>();
+                var boxes = new List<Box>();
+
+                if (TryObject(panel, "gridPos", out var grid))
+                {
+                    boxes.Add(new Box(Int(grid, "x"), Int(grid, "y"), Int(grid, "w"), Int(grid, "h")));
+                }
 
                 panels.Add(new Panel(
                     StringOf(panel, "title") ?? "(untitled)",
@@ -181,10 +222,10 @@ public class GrafanaDashboardTests
 
         var variables = new HashSet<string>(StringComparer.Ordinal);
 
-        if (ObjectOf(document, "templating") is { } templating
-            && ArrayOf(templating.Value, "list") is { } list)
+        if (TryObject(document, "templating", out var templating)
+            && TryArray(templating, "list", out var list))
         {
-            foreach (var variable in list.Value.EnumerateArray())
+            foreach (var variable in list.EnumerateArray())
             {
                 var variableName = StringOf(variable, "name");
                 if (variableName is not null)
@@ -196,8 +237,10 @@ public class GrafanaDashboardTests
 
         // A panel with no gridPos gets no box, and EveryPanelIsPlacedOnTheGrid is the test that
         // reports it - so the coordinate space is built from the panels that have a position
-        // rather than reading Boxes[0] and throwing while xunit is still collecting the cases.
-        var placed = panels.Where(panel => panel.Boxes.Count > 0)
+        // rather than reading the first box of every panel and throwing while xunit is still
+        // collecting the cases.
+        var placed = panels
+            .Where(panel => panel.Boxes.Count > 0)
             .Select(panel => new PlacedPanel(panel.Title, panel.Boxes[0]))
             .ToList();
 
@@ -212,14 +255,13 @@ public class GrafanaDashboardTests
         var variables = new HashSet<string>(StringComparer.Ordinal);
         var rows = new List<LayoutRow>();
 
-        if (ObjectOf(document, "spec") is not { } spec)
+        if (!TryObject(document, "spec", out var spec))
         {
             return new Dashboard(name, string.Empty, panels, variables,
                 CollectDatasources(document), Array.Empty<LayoutRow>());
         }
 
-        var body = spec.Value;
-        var title = StringOf(body, "title") ?? string.Empty;
+        var title = StringOf(spec, "title") ?? string.Empty;
 
         // Positions live on the rows, not on the panels, and every row carries its own grid: y is
         // relative to the row and restarts at zero in each one. Rows are collected first so the
@@ -227,33 +269,35 @@ public class GrafanaDashboardTests
         // the overlap test can compare panels that genuinely share a coordinate space.
         var boxesByReference = new Dictionary<string, List<Box>>(StringComparer.Ordinal);
 
-        if (ObjectOf(body, "layout") is { } layout
-            && ObjectOf(layout.Value, "spec") is { } layoutSpec
-            && ArrayOf(layoutSpec.Value, "rows") is { } rowsArray)
+        if (TryObject(spec, "layout", out var layout)
+            && TryObject(layout, "spec", out var layoutSpec)
+            && TryArray(layoutSpec, "rows", out var rowsArray))
         {
-            foreach (var row in rowsArray.Value.EnumerateArray())
+            foreach (var row in rowsArray.EnumerateArray())
             {
-                if (ObjectOf(row.Value, "spec") is not { } rowSpec
-                    || ObjectOf(rowSpec.Value, "layout") is not { } rowLayout
-                    || ObjectOf(rowLayout.Value, "spec") is not { } rowGrid
-                    || ArrayOf(rowGrid.Value, "items") is not { } items)
+                if (!TryObject(row, "spec", out var rowSpec)
+                    || !TryObject(rowSpec, "layout", out var rowLayout)
+                    || !TryObject(rowLayout, "spec", out var rowGrid)
+                    || !TryArray(rowGrid, "items", out var items))
                 {
                     continue;
                 }
 
                 var placed = new List<PlacedPanel>();
 
-                foreach (var item in items.Value.EnumerateArray())
+                foreach (var item in items.EnumerateArray())
                 {
-                    if (ObjectOf(item.Value, "spec") is not { } itemSpec)
+                    if (!TryObject(item, "spec", out var itemSpec))
                     {
                         continue;
                     }
 
-                    var reference = ObjectOf(itemSpec.Value, "element") is { } element
-                        ? StringOf(element.Value, "name")
-                        : null;
+                    if (!TryObject(itemSpec, "element", out var element))
+                    {
+                        continue;
+                    }
 
+                    var reference = StringOf(element, "name");
                     if (reference is null)
                     {
                         continue;
@@ -268,9 +312,8 @@ public class GrafanaDashboardTests
                     // A box with no width or height in the file reads as zero, which is the
                     // answer EveryPanelIsPlacedOnTheGrid reports. Reading it as "not specified"
                     // instead would let a missing size through.
-                    var box = new Box(
-                        Int(itemSpec.Value, "x"), Int(itemSpec.Value, "y"),
-                        Int(itemSpec.Value, "width"), Int(itemSpec.Value, "height"));
+                    var box = new Box(Int(itemSpec, "x"), Int(itemSpec, "y"),
+                        Int(itemSpec, "width"), Int(itemSpec, "height"));
 
                     boxes.Add(box);
                     placed.Add(new PlacedPanel(reference, box));
@@ -280,39 +323,40 @@ public class GrafanaDashboardTests
             }
         }
 
-        if (ObjectOf(body, "elements") is { } elements
-            && elements.Value.ValueKind == JsonValueKind.Object)
+        if (TryObject(spec, "elements", out var elements)
+            && elements.ValueKind == JsonValueKind.Object)
         {
-            foreach (var element in elements.Value.EnumerateObject())
+            foreach (var element in elements.EnumerateObject())
             {
-                if (ObjectOf(element.Value, "spec") is not { } part)
+                if (!TryObject(element.Value, "spec", out var panelBody))
                 {
                     panels.Add(new Panel("(untitled)", "(none)", Array.Empty<string>(), false,
                         Array.Empty<Box>()));
                     continue;
                 }
 
-                var panelBody = part.Value;
                 var queries = new List<string>();
-                var group = (string?)null;
+                string? group = null;
 
-                if (ObjectOf(panelBody, "vizConfig") is { } vizConfig)
+                if (TryObject(panelBody, "vizConfig", out var vizConfig))
                 {
-                    group = StringOf(vizConfig.Value, "group");
+                    group = StringOf(vizConfig, "group");
                 }
 
-                if (ObjectOf(panelBody, "data") is { } data
-                    && ObjectOf(data.Value, "spec") is { } dataSpec
-                    && ArrayOf(dataSpec.Value, "queries") is { } queryList)
+                if (TryObject(panelBody, "data", out var data)
+                    && TryObject(data, "spec", out var dataSpec)
+                    && TryArray(dataSpec, "queries", out var queryList))
                 {
-                    foreach (var query in queryList.Value.EnumerateArray())
+                    foreach (var query in queryList.EnumerateArray())
                     {
-                        var sql = ObjectOf(query.Value, "spec") is { } querySpec
-                            && ObjectOf(querySpec.Value, "query") is { } queryInner
-                            && ObjectOf(queryInner.Value, "spec") is { } queryBody
-                            ? StringOf(queryBody.Value, "rawSql")
-                            : null;
+                        if (!TryObject(query, "spec", out var querySpec)
+                            || !TryObject(querySpec, "query", out var queryInner)
+                            || !TryObject(queryInner, "spec", out var queryBody))
+                        {
+                            continue;
+                        }
 
+                        var sql = StringOf(queryBody, "rawSql");
                         if (sql is not null)
                         {
                             queries.Add(sql);
@@ -321,9 +365,9 @@ public class GrafanaDashboardTests
                 }
 
                 var reference = element.Name;
-                var boxes = boxesByReference.TryGetValue(reference, out var found)
+                IReadOnlyList<Box> boxes = boxesByReference.TryGetValue(reference, out var found)
                     ? found
-                    : (IReadOnlyList<Box>)Array.Empty<Box>();
+                    : Array.Empty<Box>();
 
                 panels.Add(new Panel(
                     StringOf(panelBody, "title") ?? "(untitled)",
@@ -334,13 +378,16 @@ public class GrafanaDashboardTests
             }
         }
 
-        if (ArrayOf(body, "variables") is { } variableList)
+        if (TryArray(spec, "variables", out var variableList))
         {
-            foreach (var variable in variableList.Value.EnumerateArray())
+            foreach (var variable in variableList.EnumerateArray())
             {
-                var variableName = ObjectOf(variable.Value, "spec") is { } variableSpec
-                    ? StringOf(variableSpec.Value, "name")
-                    : null;
+                string? variableName = null;
+
+                if (TryObject(variable, "spec", out var variableSpec))
+                {
+                    variableName = StringOf(variableSpec, "name");
+                }
 
                 if (variableName is not null)
                 {
@@ -402,43 +449,12 @@ public class GrafanaDashboardTests
         }
     }
 
-    private static string? StringOf(JsonElement element, string property)
-        => element.ValueKind == JsonValueKind.Object
-           && element.TryGetProperty(property, out var value)
-           && value.ValueKind == JsonValueKind.String
-            ? value.GetString()
-            : null;
-
-    private static JsonElement? ObjectOf(JsonElement element, string property)
-        => element.ValueKind == JsonValueKind.Object
-           && element.TryGetProperty(property, out var value)
-           && value.ValueKind == JsonValueKind.Object
-            ? value
-            : null;
-
-    private static JsonElement? ArrayOf(JsonElement element, string property)
-        => element.ValueKind == JsonValueKind.Object
-           && element.TryGetProperty(property, out var value)
-           && value.ValueKind == JsonValueKind.Array
-            ? value
-            : null;
-
-    private static int Int(JsonElement element, string property)
-        => element.ValueKind == JsonValueKind.Object
-           && element.TryGetProperty(property, out var value)
-           && value.ValueKind == JsonValueKind.Number
-           && value.TryGetInt32(out var number)
-            ? number
-            : 0;
-
     private static HashSet<string> KnownTables()
         => CreateTablePattern
             .Matches(MonitoringSchema.RawTablesSql + MonitoringSchema.RollupTablesSql
                      + MonitoringSchema.RunLogTableSql)
             .Select(match => "dbo." + match.Groups[1].Value)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-    private sealed record DashboardFile(string Name, string Json);
 
     // ------------------------------------------------------------------------- the tests
 
@@ -468,12 +484,12 @@ public class GrafanaDashboardTests
         // that lets someone point at it: uid in the old one, metadata.name in the new.
         if (IsV2(document))
         {
-            Assert.True(ObjectOf(document, "metadata") is { } metadata
-                        && StringOf(metadata.Value, "name") is not null,
+            Assert.True(TryObject(document, "metadata", out var metadata)
+                        && StringOf(metadata, "name") is not null,
                 $"{name} has no metadata.name, which is how a v2 dashboard is addressed.");
 
-            Assert.True(ObjectOf(document, "spec") is { } spec
-                        && StringOf(spec.Value, "title") is not null,
+            Assert.True(TryObject(document, "spec", out var spec)
+                        && StringOf(spec, "title") is not null,
                 $"{name} has no spec.title.");
         }
         else
@@ -534,8 +550,17 @@ public class GrafanaDashboardTests
 
     [Theory]
     [MemberData(nameof(DashboardQueries))]
-    public void EveryTableAQueryReadsIsOneTheMonitorCreates(string name, string panelTitle, string query, bool isText)
+    public void EveryTableAQueryReadsIsOneTheMonitorCreates(string name, string panelTitle, string query,
+        bool isText)
     {
+        // xUnit1026 wants every theory parameter used. A text panel is prose with no query behind
+        // it, so the flag is consumed by handing that case back rather than by inventing an
+        // assertion about a paragraph.
+        if (isText && string.IsNullOrEmpty(query))
+        {
+            return;
+        }
+
         var known = KnownTables();
 
         Assert.NotEmpty(known);
@@ -632,6 +657,42 @@ public class GrafanaDashboardTests
     }
 
     [Fact]
+    public void NoPanelOverlapsAnotherAndNoneRunsOffTheGrid()
+    {
+        // In the flat format panels do not share a coordinate space: two rows can each hold a
+        // panel at x=0, y=0 and that is correct. So positions are only ever compared inside one
+        // container - a layout row in v2, the whole grid in v39 - and comparing across containers
+        // would report an overlap on every row in the repository.
+        foreach (var dashboard in All())
+        {
+            foreach (var row in dashboard.LayoutRows)
+            {
+                for (var i = 0; i < row.Panels.Count; i++)
+                {
+                    var (title, box) = row.Panels[i];
+
+                    Assert.True(box.X >= 0 && box.Y >= 0,
+                        $"{dashboard.Name}: panel '{title}' has a negative position.");
+
+                    Assert.True(box.X + box.Width <= 24,
+                        $"{dashboard.Name}: panel '{title}' reaches column {box.X + box.Width}, " +
+                        "past the 24 columns the grid has, so it is clipped on every screen.");
+
+                    for (var j = i + 1; j < row.Panels.Count; j++)
+                    {
+                        var (otherTitle, other) = row.Panels[j];
+
+                        Assert.True(box.X >= other.X + other.Width || other.X >= box.X + box.Width ||
+                                    box.Y >= other.Y + other.Height || other.Y >= box.Y + box.Height,
+                            $"{dashboard.Name}: '{title}' and '{otherTitle}' occupy the same cells " +
+                            "of the grid, so one hides the other.");
+                    }
+                }
+            }
+        }
+    }
+
+    [Fact]
     public void EveryQueryNamesTheSameDatabase()
     {
         // One database per monitored project, so a dashboard whose queries disagree about which
@@ -649,42 +710,6 @@ public class GrafanaDashboardTests
             Assert.True(literal.Count <= 1,
                 $"{dashboard.Name} reads from {literal.Count} different datasources: " +
                 string.Join(", ", literal) + ".");
-        }
-    }
-
-    [Fact]
-    public void NoPanelOverlapsAnotherAndNoneRunsOffTheGrid()
-    {
-        // In the flat format panels do not share a coordinate space: two rows can each hold a
-        // panel at x=0, y=0 and that is correct. So positions are only ever compared inside one
-        // container - a layout row in v2, the whole grid in v39 - and comparing across containers
-        // would report an overlap on every collapsed row in the repository.
-        foreach (var dashboard in All())
-        {
-            foreach (var group in dashboard.LayoutRows)
-            {
-                for (var i = 0; i < group.Count; i++)
-                {
-                    var (x, y, width, height) = group[i];
-
-                    Assert.True(x + width <= 24,
-                        $"{dashboard.Name}: panel '{group[i].Title}' reaches column {x + width}, " +
-                        "past the 24 columns the grid has, so it is clipped on every screen.");
-
-                    Assert.True(x >= 0 && y >= 0,
-                        $"{dashboard.Name}: panel '{group[i].Title}' has a negative position.");
-
-                    for (var j = i + 1; j < group.Count; j++)
-                    {
-                        var (otherX, otherY, otherWidth, otherHeight) = group[j];
-
-                        Assert.True(x >= otherX + otherWidth || otherX >= x + width ||
-                                    y >= otherY + otherHeight || otherY >= y + height,
-                            $"{dashboard.Name}: '{group[i].Title}' and '{group[j].Title}' occupy " +
-                            "the same cells of the grid, so one hides the other.");
-                    }
-                }
-            }
         }
     }
 
