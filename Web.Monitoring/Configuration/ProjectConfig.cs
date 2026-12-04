@@ -78,10 +78,6 @@ public sealed class ProjectConfig
         ConfigJson.Write(Capacity),
         ConfigJson.Write(Compaction));
 
-    /// <summary>The label a metric or health row is stored under, for the probe that writes it.</summary>
-    public string TargetOf(ProbeOptions probe) =>
-        string.IsNullOrWhiteSpace(probe.Target) ? Name : probe.Target.Trim();
-
     public static string MetricProbeKey(string projectName) => "metric:" + projectName;
 
     public static string HealthProbeKey(string projectName, string target) =>

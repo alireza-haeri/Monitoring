@@ -12,9 +12,6 @@ namespace Web.Monitoring.Configuration;
 /// </summary>
 public sealed class HostSettings
 {
-    /// <summary>The key these settings are stored under in the configuration database.</summary>
-    public const string StorageKey = "host";
-
     /// <summary>
     /// Probe 1: this host's own <c>/health</c>. Nothing is written to any database, so it is
     /// the one probe that still answers when every monitored database is full.

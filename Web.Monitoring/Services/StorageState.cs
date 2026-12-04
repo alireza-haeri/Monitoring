@@ -90,8 +90,6 @@ public sealed class StorageState
             Trim(message),
             DateTimeOffset.UtcNow);
 
-    public void ClearError() => _lastError = null;
-
     public long WriteFaultCount => Interlocked.Read(ref _writeFaults);
 
     public StorageSnapshot Snapshot() => new(

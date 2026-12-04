@@ -95,32 +95,6 @@ public static class SqlFaults
         return parts.Count == 0 ? exception.Message : string.Join(" | ", parts);
     }
 
-    /// <summary>
-    /// True when the failure looks transient (a connection blip, a failover, a deadlock) and
-    /// is therefore worth retrying with a backoff rather than reporting as a configuration
-    /// problem.
-    /// </summary>
-    public static bool IsTransient(SqlException? exception)
-    {
-        if (exception is null)
-        {
-            return false;
-        }
-
-        foreach (SqlError error in exception.Errors)
-        {
-            // 233, 10053-10054, 10060, -2: network and instance-level trouble.
-            // 1205: deadlock. 1222: lock timeout. 1101/1105/9002 are *not* transient - they
-            // need space, not patience - and are excluded here on purpose.
-            if (error.Number is -2 or 233 or 615 or 1205 or 1222 or 10053 or 10054 or 10060 or 4060 or 40197 or 40501 or 40540)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     private static bool ContainsAny(string message, params string[] needles)
     {
         foreach (var needle in needles)
