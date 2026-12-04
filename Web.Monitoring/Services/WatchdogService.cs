@@ -70,34 +70,56 @@ public sealed class WatchdogService : BackgroundService
 
         // Only probes the supervisor started are its business. Self-health is not in here, and
         // neither is a probe whose configuration has gone since the last reconciliation.
-        var intervals = new Dictionary<string, TimeSpan>(StringComparer.Ordinal);
+        //
+        // Both halves of the schedule travel together: how often the probe runs, and how long it
+        // was told to wait before the first run. Judging silence against the interval alone
+        // restarts a probe that is backing off or starting late, and a restart forgets what it
+        // was doing - so the wait it was in the middle of never finishes.
+        var schedules = new Dictionary<string, ProbeSchedule>(StringComparer.Ordinal);
 
         foreach (var descriptor in _registry.DesiredProbes())
         {
-            intervals[descriptor.Key] = descriptor.Probe.Interval;
+            schedules[descriptor.Key] = new ProbeSchedule(descriptor.Probe.Interval, descriptor.Probe.InitialDelay);
         }
 
         foreach (var probe in _state.Probes)
         {
-            if (!intervals.TryGetValue(probe.Name, out var interval))
+            if (!schedules.TryGetValue(probe.Name, out var schedule))
             {
                 continue;
             }
 
-            if (!ProbeWatchdog.IsStale(probe, interval, host.EffectiveStaleFactor, now))
+            if (!ProbeWatchdog.IsStale(probe, schedule.Interval, host.EffectiveStaleFactor, now, schedule.InitialDelay))
             {
                 continue;
             }
 
             var silence = probe.LastRunUtc is { } last ? (now - last).TotalSeconds : (now - probe.RegisteredAtUtc).TotalSeconds;
 
+            // The failure count is in the message because it is the number that explains the
+            // restart: a probe that had been failing and then went quiet is a different fault from
+            // one that was healthy and stopped, and the two want different eyes on them.
             _logger.LogError(
                 "Probe {Probe} has not reported for {Silence:0}s, which is past its {Budget:0}s budget "
-                + "(interval {Interval:0}s, factor {Factor}). Restarting it.",
-                probe.Name, silence, ProbeWatchdog.Budget(interval, host.EffectiveStaleFactor).TotalSeconds,
-                interval.TotalSeconds, host.EffectiveStaleFactor);
+                + "(interval {Interval:0}s, factor {Factor}, {Failures} failed runs in a row, start delay {Delay:0}s). "
+                + "Restarting it.",
+                probe.Name,
+                silence,
+                ProbeWatchdog.Budget(probe, schedule.Interval, host.EffectiveStaleFactor, schedule.InitialDelay).TotalSeconds,
+                schedule.Interval.TotalSeconds,
+                host.EffectiveStaleFactor,
+                probe.ConsecutiveFailures,
+                schedule.InitialDelay.TotalSeconds);
 
             await _supervisor.RestartProbeAsync(probe.Name);
         }
     }
+
+    /// <summary>
+    /// A probe's schedule as the configuration states it: how often it runs, and how long it waits
+    /// before the first run. Both are read fresh on every check, like every other setting.
+    /// </summary>
+    /// <param name="Interval">The configured interval between runs.</param>
+    /// <param name="InitialDelay">The wait before the first run; zero when nothing was set.</param>
+    private sealed record ProbeSchedule(TimeSpan Interval, TimeSpan InitialDelay);
 }

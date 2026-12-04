@@ -115,12 +115,14 @@ public class ProbeControlTests
     {
         // A five-second probe with a factor of four would otherwise be judged against twenty
         // seconds, which is less than one slow response.
-        Assert.Equal(TimeSpan.FromSeconds(30), ProbeWatchdog.Budget(TimeSpan.FromSeconds(5), 4));
+        var quick = ProbeSnapshot.NotStarted("health:alpha/api") with { State = ProbeState.Healthy };
+        Assert.Equal(TimeSpan.FromSeconds(30), ProbeWatchdog.Budget(quick, TimeSpan.FromSeconds(5), 4));
 
         // And a huge interval cannot ask for an overdue TimeSpan.
-        var huge = ProbeWatchdog.Budget(TimeSpan.FromDays(365), 100);
-        Assert.True(huge > TimeSpan.Zero);
-        Assert.True(huge < TimeSpan.MaxValue);
+        var huge = ProbeSnapshot.NotStarted("metric:alpha") with { State = ProbeState.Healthy };
+        var ceiling = ProbeWatchdog.Budget(huge, TimeSpan.FromDays(365), 100);
+        Assert.True(ceiling > TimeSpan.Zero);
+        Assert.True(ceiling < TimeSpan.MaxValue);
     }
 
     [Fact]
@@ -136,6 +138,69 @@ public class ProbeControlTests
             Now);
 
         Assert.Equal(new[] { "b" }, stale.ToArray());
+    }
+
+    [Fact]
+    public void AProbeThatIsBackingOffIsNotRestartedForWaiting()
+    {
+        var interval = TimeSpan.FromSeconds(60);
+
+        // Three failed runs: the probe is waiting four minutes before its next attempt, which is
+        // what back-off is for. Four minutes of silence against a sixty-second interval and a
+        // factor of four is exactly the configured budget, so the watchdog used to restart it
+        // there - and a restart forgets the failure count, so the ladder started again at the top
+        // and the target was asked every sixty seconds forever.
+        var backingOff = ProbeSnapshot.NotStarted("health:alpha/api") with
+        {
+            State = ProbeState.Failing,
+            ConsecutiveFailures = 3,
+            LastRunUtc = Now.AddSeconds(-200),
+            RegisteredAtUtc = Now.AddMinutes(-30)
+        };
+
+        Assert.False(ProbeWatchdog.IsStale(backingOff, interval, staleFactor: 4, Now));
+
+        // What is being judged is the promise, not the interval. Three hundred seconds of silence
+        // is past the four minutes it promised, so the loop has stopped and is restarted as before.
+        var gone = backingOff with { LastRunUtc = Now.AddSeconds(-400) };
+        Assert.True(ProbeWatchdog.IsStale(gone, interval, staleFactor: 4, Now));
+    }
+
+    [Fact]
+    public void AProbeToldToStartLateIsNotRestartedBeforeItsFirstRun()
+    {
+        var interval = TimeSpan.FromSeconds(60);
+        var startDelay = TimeSpan.FromMinutes(10);
+
+        // Registered nine minutes ago with a ten-minute start delay: its first run is due in a
+        // minute. Restarting it now cancels the wait and starts the minute again, so the probe
+        // would never run at all - a watchdog that guarantees its own probe stays dead.
+        var waiting = ProbeSnapshot.NotStarted("metric:alpha") with { RegisteredAtUtc = Now.AddMinutes(-9) };
+        Assert.False(ProbeWatchdog.IsStale(waiting, interval, staleFactor: 4, Now, startDelay));
+
+        // Due, and not yet overdue.
+        Assert.False(ProbeWatchdog.IsStale(
+            waiting with { RegisteredAtUtc = Now.AddMinutes(-10) }, interval, staleFactor: 4, Now, startDelay));
+
+        // Five minutes past due: the delay explains the silence no longer.
+        Assert.True(ProbeWatchdog.IsStale(
+            waiting with { RegisteredAtUtc = Now.AddMinutes(-15) }, interval, staleFactor: 4, Now, startDelay));
+    }
+
+    [Fact]
+    public void AProbeThatHasNeverFailedIsJudgedByTheConfiguredBudgetAlone()
+    {
+        // The other half of the change: a probe with nothing wrong with it must not get a longer
+        // leash, or the watchdog stops being a watchdog for exactly the probes it exists for.
+        var healthy = ProbeSnapshot.NotStarted("health:alpha/api") with
+        {
+            State = ProbeState.Healthy,
+            LastRunUtc = Now.AddMinutes(-10),
+            RegisteredAtUtc = Now.AddHours(-1)
+        };
+
+        Assert.Equal(TimeSpan.FromSeconds(240), ProbeWatchdog.Budget(healthy, TimeSpan.FromSeconds(60), 4));
+        Assert.True(ProbeWatchdog.IsStale(healthy, TimeSpan.FromSeconds(60), staleFactor: 4, Now));
     }
 
     // ---------------------------------------------------------------- project identity
