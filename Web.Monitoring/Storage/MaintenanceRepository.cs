@@ -76,6 +76,18 @@ public sealed class MaintenanceRepository
 
             _logger.LogInformation("Storage engine schema is ready: rollup tables and the maintenance journal exist.");
         }
+        catch (Exception exception)
+        {
+            // Said here, at the script that failed, rather than left to whoever catches it. The
+            // caller of this is a capacity measurement, and "the database could not be measured"
+            // sends an operator to look at the network when the fault is a script that will not
+            // run - which is what happened, and it cost a debugging round to find.
+            _logger.LogError(
+                exception,
+                "The storage engine's tables could not be created. Until this succeeds nothing is written, summarised or purged.");
+
+            throw;
+        }
         finally
         {
             _schemaLock.Release();
@@ -150,6 +162,15 @@ public sealed class MaintenanceRepository
 
         try
         {
+            // The pass reads and writes the rollup tables, so it creates them first rather than
+            // assuming another job has. It used to: the capacity engine runs the same script on
+            // every measurement, so on a healthy host the tables were always there by the time the
+            // first compaction ran. On a host where that measurement had not succeeded yet - a
+            // database that was briefly unreachable, a table this script could not create - the
+            // pass reached an INSERT into a table that did not exist and reported it as a missing
+            // object, which reads like a broken deployment rather than like a first run.
+            await EnsureSchemaAsync(cancellationToken);
+
             foreach (var job in plan.Jobs)
             {
                 var outcome = await RunJobAsync(job, cancellationToken);

@@ -121,7 +121,12 @@ public static class MonitoringSchema
                 Id               BIGINT IDENTITY(1,1) NOT NULL CONSTRAINT PK_MaintenanceRuns PRIMARY KEY,
                 StartedAtUtc     DATETIME2(3)   NOT NULL,
                 FinishedAtUtc    DATETIME2(3)   NULL,
-                Trigger          NVARCHAR(32)   NOT NULL,
+                // Bracketed because TRIGGER is a reserved word in T-SQL: unquoted it is a syntax
+                // error, and this batch is the one that creates every table the maintenance jobs
+                // need - so the error took the rollups and the journal down with it, and every job
+                // then reported a table that did not exist. The inserts have always spelled it this
+                // way; the create was the only place that did not.
+                [Trigger]        NVARCHAR(32)   NOT NULL,
                 Kind             NVARCHAR(32)   NOT NULL,
                 Status           NVARCHAR(32)   NOT NULL,
                 RawDeleted       BIGINT         NOT NULL DEFAULT 0,
