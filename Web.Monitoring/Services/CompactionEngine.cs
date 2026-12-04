@@ -33,19 +33,15 @@ public sealed class CompactionEngine : BackgroundService
     private DateTime? _lastScheduledHourUtc;
     private bool _lastPassLeftWork;
 
-    public CompactionEngine(
-        CompactionPlanner planner,
-        MaintenanceRepository repository,
-        MaintenanceCoordinator coordinator,
-        StorageState state,
-        IOptions<CompactionOptions> options,
-        ILogger<CompactionEngine> logger)
+    public CompactionEngine(ProjectStorage project, ILogger<CompactionEngine> logger)
     {
-        _planner = planner;
-        _repository = repository;
-        _coordinator = coordinator;
-        _state = state;
-        _options = options.Value;
+        ArgumentNullException.ThrowIfNull(project);
+
+        _planner = project.Planner;
+        _repository = project.Maintenance;
+        _coordinator = project.Coordinator;
+        _state = project.State;
+        _options = project.Project.Compaction;
         _logger = logger;
     }
 

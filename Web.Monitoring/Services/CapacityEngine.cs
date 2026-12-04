@@ -24,19 +24,15 @@ public sealed class CapacityEngine : BackgroundService
     private readonly CompactionOptions _compaction;
     private readonly ILogger<CapacityEngine> _logger;
 
-    public CapacityEngine(
-        MaintenanceRepository repository,
-        MaintenanceCoordinator coordinator,
-        StorageState state,
-        IOptions<CapacityOptions> options,
-        IOptions<CompactionOptions> compaction,
-        ILogger<CapacityEngine> logger)
+    public CapacityEngine(ProjectStorage project, ILogger<CapacityEngine> logger)
     {
-        _repository = repository;
-        _coordinator = coordinator;
-        _state = state;
-        _options = options.Value;
-        _compaction = compaction.Value;
+        ArgumentNullException.ThrowIfNull(project);
+
+        _repository = project.Maintenance;
+        _coordinator = project.Coordinator;
+        _state = project.State;
+        _options = project.Project.Capacity;
+        _compaction = project.Project.Compaction;
         _logger = logger;
     }
 

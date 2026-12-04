@@ -35,8 +35,13 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <!-- The only dependency: the probes speak plain HTTP and plain T-SQL. -->
+        <!-- Two dependencies, and both earn their place: the probes speak plain HTTP and plain
+             T-SQL, and the configuration lives in a SQLite file beside the monitor. SQLite is
+             the second one because "which projects exist, what do they probe, how long is their
+             history" has to be editable while the monitor runs, and appsettings.json cannot be:
+             editing it means a restart, and a restart of a monitor is a gap in every chart. -->
         <PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.7" />
+        <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.13" />
     </ItemGroup>
 
     <ItemGroup>

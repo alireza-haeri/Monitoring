@@ -1,0 +1,260 @@
+namespace Web.Monitoring.Tests;
+
+/// <summary>
+/// The control logic that decides when a probe waits longer, when one is considered dead, and how
+/// a project is named and compared.
+/// <para>
+/// All of it is arithmetic on purpose. A back-off that never reaches its ceiling, or a watchdog
+/// that restarts a healthy probe every minute, is a bug that only shows up in production - and
+/// both are cheap to test here instead.
+/// </para>
+/// </summary>
+public class ProbeControlTests
+{
+    private static readonly DateTimeOffset Now = new(2024, 6, 17, 10, 0, 0, TimeSpan.Zero);
+
+    // ---------------------------------------------------------------- back-off
+
+    [Fact]
+    public void AProbeThatIsWorkingWaitsExactlyItsInterval()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(60), ProbeBackoff.NextDelay(0, TimeSpan.FromSeconds(60)));
+        Assert.Equal(TimeSpan.FromSeconds(60), ProbeBackoff.NextDelay(-3, TimeSpan.FromSeconds(60)));
+    }
+
+    [Fact]
+    public void AFailingProbeWaitsLongerEachTimeAndThenStopsAtTheCeiling()
+    {
+        var interval = TimeSpan.FromSeconds(60);
+
+        Assert.Equal(TimeSpan.FromSeconds(60), ProbeBackoff.NextDelay(1, interval));
+        Assert.Equal(TimeSpan.FromSeconds(120), ProbeBackoff.NextDelay(2, interval));
+        Assert.Equal(TimeSpan.FromSeconds(240), ProbeBackoff.NextDelay(3, interval));
+        Assert.Equal(TimeSpan.FromSeconds(480), ProbeBackoff.NextDelay(4, interval));
+
+        // Five failures is where a one-minute probe reaches the ceiling, and it stays there: a
+        // target that has been down for a week is probed every fifteen minutes, not every year.
+        Assert.Equal(ProbeBackoff.MaximumDelay, ProbeBackoff.NextDelay(5, interval));
+        Assert.Equal(ProbeBackoff.MaximumDelay, ProbeBackoff.NextDelay(20, interval));
+        Assert.Equal(ProbeBackoff.MaximumDelay, ProbeBackoff.NextDelay(1_000, interval));
+    }
+
+    [Fact]
+    public void BackOffNeverMakesAProbeFasterThanItsConfiguration()
+    {
+        // A ceiling below the interval is the operator's choice, not a reason to poll faster.
+        Assert.Equal(TimeSpan.FromMinutes(30), ProbeBackoff.NextDelay(9, TimeSpan.FromMinutes(30), TimeSpan.FromMinutes(1)));
+
+        // Nor does a missing interval: a zero is read as a minute and still backs off, so a
+        // misconfiguration cannot turn into a probe hammering its target a thousand times a second.
+        Assert.Equal(ProbeBackoff.MaximumDelay, ProbeBackoff.NextDelay(5, TimeSpan.Zero));
+        Assert.True(ProbeBackoff.IsBackedOff(3, TimeSpan.FromSeconds(60)));
+        Assert.False(ProbeBackoff.IsBackedOff(0, TimeSpan.FromSeconds(60)));
+    }
+
+    // ---------------------------------------------------------------- watchdog
+
+    [Fact]
+    public void AProbeThatHasGoneQuietIsStaleAndOneThatJustRanIsNot()
+    {
+        var ran = ProbeSnapshot.NotStarted("health:alpha/api") with
+        {
+            State = ProbeState.Healthy,
+            LastRunUtc = Now.AddMinutes(-10),
+            RegisteredAtUtc = Now.AddMinutes(-60)
+        };
+
+        var interval = TimeSpan.FromSeconds(60);
+
+        // Four minutes of silence against a sixty-second interval: the loop has stopped.
+        Assert.True(ProbeWatchdog.IsStale(ran, interval, staleFactor: 4, Now));
+
+        var fresh = ran with { LastRunUtc = Now.AddSeconds(-90) };
+        Assert.False(ProbeWatchdog.IsStale(fresh, interval, staleFactor: 4, Now));
+    }
+
+    [Fact]
+    public void AProbeThatHasNeverRunIsJudgedFromTheMomentItWasRegistered()
+    {
+        var neverRan = ProbeSnapshot.NotStarted("metric:alpha") with { RegisteredAtUtc = Now.AddMinutes(-30) };
+
+        // A probe registered half an hour ago that has still not run has missed far more than its
+        // budget, whatever the budget is: its first run is due almost immediately.
+        Assert.True(ProbeWatchdog.IsStale(neverRan, TimeSpan.FromSeconds(60), staleFactor: 4, Now));
+
+        var justRegistered = neverRan with { RegisteredAtUtc = Now };
+        Assert.False(ProbeWatchdog.IsStale(justRegistered, TimeSpan.FromSeconds(60), staleFactor: 4, Now));
+    }
+
+    [Fact]
+    public void AProbeThatIsSwitchedOffOrHasNothingToCallIsNeverRestarted()
+    {
+        var interval = TimeSpan.FromSeconds(60);
+
+        var disabled = ProbeSnapshot.NotStarted("health:alpha/api") with
+        {
+            Enabled = false,
+            State = ProbeState.Disabled,
+            RegisteredAtUtc = Now.AddHours(-5)
+        };
+
+        var notConfigured = ProbeSnapshot.NotStarted("metric:alpha") with
+        {
+            State = ProbeState.NotConfigured,
+            RegisteredAtUtc = Now.AddHours(-5)
+        };
+
+        // Restarting either one every poll would be noise: the probe is not dead, it is off, and
+        // /health already says so.
+        Assert.False(ProbeWatchdog.IsStale(disabled, interval, 4, Now));
+        Assert.False(ProbeWatchdog.IsStale(notConfigured, interval, 4, Now));
+    }
+
+    [Fact]
+    public void TheStalenessBudgetHasAFloorAndACeiling()
+    {
+        // A five-second probe with a factor of four would otherwise be judged against twenty
+        // seconds, which is less than one slow response.
+        Assert.Equal(TimeSpan.FromSeconds(30), ProbeWatchdog.Budget(TimeSpan.FromSeconds(5), 4));
+
+        // And a huge interval cannot ask for an overdue TimeSpan.
+        var huge = ProbeWatchdog.Budget(TimeSpan.FromDays(365), 100);
+        Assert.True(huge > TimeSpan.Zero);
+        Assert.True(huge < TimeSpan.MaxValue);
+    }
+
+    [Fact]
+    public void TheWatchdogFindsEveryStaleProbeAndLeavesTheRestAlone()
+    {
+        var healthy = ProbeSnapshot.NotStarted("a") with { State = ProbeState.Healthy, LastRunUtc = Now.AddSeconds(-10) };
+        var dead = ProbeSnapshot.NotStarted("b") with { State = ProbeState.Healthy, LastRunUtc = Now.AddHours(-2) };
+
+        var stale = ProbeWatchdog.StaleProbes(
+            new[] { healthy, dead },
+            _ => TimeSpan.FromSeconds(60),
+            staleFactor: 4,
+            Now);
+
+        Assert.Equal(new[] { "b" }, stale.ToArray());
+    }
+
+    // ---------------------------------------------------------------- project identity
+
+    [Theory]
+    [InlineData("Server=localhost;Database=acme_api;Trusted_Connection=True", "acme_api")]
+    [InlineData("Data Source=db.example;Initial Catalog=landing;", "landing")]
+    [InlineData("Server=localhost", "default")]
+    [InlineData("", "default")]
+    [InlineData(null, "default")]
+    public void AProjectIsNamedAfterTheDatabaseItWritesTo(string? connectionString, string expected)
+    {
+        // A name an operator recognises is worth more than a generated one, and the database name
+        // is already in the connection string.
+        Assert.Equal(expected, ProjectConfig.NameFromConnectionString(connectionString));
+    }
+
+    [Fact]
+    public void ChangingAProbeDoesNotRebuildTheStorageEngineButChangingRetentionDoes()
+    {
+        var project = new ProjectConfig
+        {
+            Name = "alpha",
+            ConnectionString = "Server=localhost;Database=alpha;",
+            MetricProbe = new ProbeOptions { Url = "https://alpha/metrics", IntervalSeconds = 60 }
+        };
+
+        var before = project.StorageFingerprint;
+
+        // An interval is read by the probe on every run, so it must not tear down the maintenance
+        // loops that are mid-pass.
+        project.MetricProbe.IntervalSeconds = 15;
+        project.MetricProbe.Url = "https://other/metrics";
+        Assert.Equal(before, project.StorageFingerprint);
+
+        // A threshold or a retention window does change what the loops do, so those rebuild them.
+        project.Capacity.TrimPercent = 80;
+        Assert.NotEqual(before, project.StorageFingerprint);
+
+        var withRetention = project.StorageFingerprint;
+        project.Retention.MinimumRawMinutes = 60;
+        Assert.NotEqual(withRetention, project.StorageFingerprint);
+    }
+
+    [Fact]
+    public void TwoProjectsCanHaveAHealthTargetWithTheSameName()
+    {
+        // Their rows live in different databases, so the name only has to be unique within a
+        // project - but the probe keys have to be unique across all of them, or one project's
+        // loop would be started under the other's name.
+        Assert.Equal("health:alpha/api", ProjectConfig.HealthProbeKey("alpha", "api"));
+        Assert.Equal("health:beta/api", ProjectConfig.HealthProbeKey("beta", "api"));
+        Assert.Equal("metric:alpha", ProjectConfig.MetricProbeKey("alpha"));
+
+        Assert.NotEqual(
+            ProjectConfig.HealthProbeKey("alpha", "api"),
+            ProjectConfig.HealthProbeKey("beta", "api"));
+    }
+
+    // ---------------------------------------------------------------- stored settings
+
+    [Fact]
+    public void ASettingsDocumentWrittenByAnOlderBuildStillLoads()
+    {
+        // The configuration database outlives the code that wrote to it. A document that knows
+        // about three of ten settings has to load with the other seven at their defaults, or an
+        // upgrade would silently reset everything the operator had tuned.
+        const string partial = "{\"trimPercent\": 80, \"pollMinutes\": 2}";
+
+        var capacity = ConfigJson.ReadOrNew<CapacityOptions>(partial);
+
+        Assert.Equal(80, capacity.TrimPercent);
+        Assert.Equal(2, capacity.PollMinutes);
+        Assert.Equal(75, capacity.CompactEarlyPercent);
+        Assert.True(capacity.Enabled);
+        Assert.Null(capacity.MaxDatabaseSizeMb);
+    }
+
+    [Fact]
+    public void ARuleChainSurvivesTheRoundTripInOrder()
+    {
+        var options = new RetentionOptions();
+        options.Rules.Add(new RetentionRule
+        {
+            Name = "business",
+            Pattern = "*_business_*",
+            RawRetentionMinutes = 2880,
+            Levels = { new RollupLevel(5, 14), new RollupLevel(60, 90), new RollupLevel(1440, 365) }
+        });
+
+        var loaded = ConfigJson.ReadOrNew<RetentionOptions>(ConfigJson.Write(options));
+
+        // Order is precedence: the first rule that matches a metric owns it, so a chain that came
+        // back reordered would change which rule deletes what.
+        var rule = Assert.Single(loaded.Rules);
+        Assert.Equal(new[] { 5, 60, 1440 }, rule.Levels.Select(level => level.BucketMinutes).ToArray());
+        Assert.Equal(new[] { 14, 90, 365 }, rule.Levels.Select(level => level.RetentionDays).ToArray());
+        Assert.True(loaded.EffectiveRules.Count > 1);
+    }
+
+    [Fact]
+    public void AnEmptyRulesListMeansTheBuiltInDefaultsAreStillInForce()
+    {
+        // Stored as an empty list rather than as a copy of the defaults, so that changing the
+        // defaults in code reaches an installation that never configured any.
+        var options = ConfigJson.ReadOrNew<RetentionOptions>("{\"rules\":[]}");
+
+        Assert.Empty(options.Rules);
+        Assert.NotEmpty(options.EffectiveRules);
+        Assert.Contains(options.EffectiveRules, rule => rule.IsCatchAll);
+    }
+
+    [Fact]
+    public void CorruptSettingsAreReportedRatherThanSilentlyReplaced()
+    {
+        // Falling back to defaults without saying so looks exactly like an operator's edit having
+        // been ignored, which is the worst possible response to an edit.
+        Assert.True(ConfigJson.IsUnreadable<CapacityOptions>("{not json"));
+        Assert.False(ConfigJson.IsUnreadable<CapacityOptions>("{\"trimPercent\":80}"));
+        Assert.False(ConfigJson.IsUnreadable<CapacityOptions>(null));
+    }
+}

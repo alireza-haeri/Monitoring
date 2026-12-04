@@ -12,6 +12,19 @@ public sealed class MonitoringState
 
     public void Register(string name) => _probes.TryAdd(name, ProbeSnapshot.NotStarted(name));
 
+    /// <summary>Every probe currently known, for the watchdog and for the admin panel.</summary>
+    public IReadOnlyList<ProbeSnapshot> Probes => _probes.Values.OrderBy(probe => probe.Name, StringComparer.Ordinal).ToArray();
+
+    /// <summary>
+    /// Forgets a probe. Called when the project or target it belonged to is deleted, so a probe
+    /// that no longer exists does not go on reporting a last failure forever.
+    /// </summary>
+    public void Remove(string name) => _probes.TryRemove(name, out _);
+
+    /// <summary>How many runs in a row this probe has failed. Zero when it has never run or never failed.</summary>
+    public int FailureCount(string name) =>
+        _probes.TryGetValue(name, out var probe) ? probe.ConsecutiveFailures : 0;
+
     public void RecordDisabled(string name) =>
         Update(name, probe => probe with { Enabled = false, State = ProbeState.Disabled });
 

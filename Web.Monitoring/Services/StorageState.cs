@@ -30,9 +30,9 @@ public sealed class StorageState
     private volatile StorageErrorSnapshot? _lastError;
     private long _writeFaults;
 
-    public StorageState(IOptions<CapacityOptions> capacityOptions)
+    public StorageState(CapacityOptions capacity)
     {
-        _engineEnabled = capacityOptions.Value.Enabled;
+        _engineEnabled = capacity.Enabled;
     }
 
     /// <summary>Whether the capacity engine is switched on at all.</summary>

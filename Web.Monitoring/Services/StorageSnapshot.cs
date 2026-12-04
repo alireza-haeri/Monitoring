@@ -26,7 +26,20 @@ public sealed record StorageSnapshot(
     CompactionRunSnapshot? LastEmergencyPurge,
     long WriteFaults,
     bool MetricWritesPaused,
-    StorageErrorSnapshot? LastError);
+    StorageErrorSnapshot? LastError)
+{
+    /// <summary>
+    /// Every project's own storage report, for a host that watches more than one database.
+    /// <para>
+    /// Additive rather than a replacement for the flat fields above: with a single project the two
+    /// say the same thing, and a reader that only understands the old shape keeps working.
+    /// </para>
+    /// </summary>
+    public IReadOnlyList<ProjectStorageSnapshot>? Projects { get; init; }
+}
+
+/// <summary>One project's storage report, named so a reader can tell which database is which.</summary>
+public sealed record ProjectStorageSnapshot(string Name, StorageSnapshot Storage);
 
 /// <summary>One maintenance pass, as reported on <c>/health</c> and stored in <c>dbo.MaintenanceRuns</c>.</summary>
 /// <param name="Trigger">What asked for it: <c>schedule</c>, <c>event</c>, <c>capacity</c>, <c>write-fault</c>, <c>manual</c> or <c>startup</c> (see <see cref="Storage.CompactionTrigger"/>).</param>

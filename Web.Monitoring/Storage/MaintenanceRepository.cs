@@ -30,15 +30,15 @@ public sealed class MaintenanceRepository
     private bool _schemaReady;
 
     public MaintenanceRepository(
-        IOptions<MonitoringOptions> options,
-        IOptions<StorageOptions> storage,
-        IOptions<CapacityOptions> capacity,
+        ProjectConfig project,
         StorageState state,
         ILogger<MaintenanceRepository> logger)
     {
-        _connectionString = options.Value.ConnectionString;
-        _storage = storage.Value;
-        _capacity = capacity.Value;
+        ArgumentNullException.ThrowIfNull(project);
+
+        _connectionString = project.ConnectionString;
+        _storage = project.Storage;
+        _capacity = project.Capacity;
         _state = state;
         _logger = logger;
     }

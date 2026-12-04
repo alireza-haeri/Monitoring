@@ -46,4 +46,14 @@ public sealed class ProbeOptions
     public TimeSpan InitialDelay => TimeSpan.FromSeconds(Math.Max(0, InitialDelaySeconds));
 
     public bool HasUrl => !string.IsNullOrWhiteSpace(Url);
+
+    /// <summary>True when the probe can do anything: switched on, with somewhere to call.</summary>
+    public bool IsRunnable => Enabled && HasUrl;
+
+    /// <summary>
+    /// A probe that has no configuration. A loop whose project or target was deleted keeps
+    /// running for one interval, finds this, parks, and says so on <c>/health</c> - rather than
+    /// throwing at the url of something that no longer exists.
+    /// </summary>
+    public static ProbeOptions CreateDisabled() => new() { Enabled = false, Url = null, Target = null };
 }

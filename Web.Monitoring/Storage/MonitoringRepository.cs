@@ -1,6 +1,67 @@
 namespace Web.Monitoring.Storage;
 
 /// <summary>
+/// Builds the storage section of <c>/health</c> for a host that may be watching several databases.
+/// <para>
+/// The flat fields describe the first active project, so a reader that only knows the old single
+/// database shape keeps working; <c>Projects</c> carries every one of them. "The database is full"
+/// only means something once it says which one.
+/// </para>
+/// </summary>
+public static class StorageReport
+{
+    public static StorageSnapshot Of(ProjectRegistry projects, ProjectSupervisor supervisor)
+    {
+        var active = projects.ActiveProjects;
+
+        if (active.Count == 0)
+        {
+            return new StorageSnapshot(
+                EngineEnabled: false,
+                Capacity: null,
+                LastCapacityCheckUtc: null,
+                LastCompaction: null,
+                LastEmergencyPurge: null,
+                WriteFaults: 0,
+                MetricWritesPaused: false,
+                LastError: new StorageErrorSnapshot("configuration", "No project is configured, so no database is being watched.", DateTimeOffset.UtcNow),
+                Projects: Array.Empty<ProjectStorageSnapshot>());
+        }
+
+        var reports = new List<ProjectStorageSnapshot>(active.Count);
+
+        foreach (var project in active)
+        {
+            var running = supervisor.FindStorage(project.Name);
+
+            // A project with no engine running is reported rather than omitted: "this project is
+            // configured but nothing is watching its database" is a fact an operator needs, and a
+            // panel that quietly dropped it would look like a project that was never configured.
+            var storage = running?.StorageSnapshot() ?? NotRunning(project);
+
+            reports.Add(new ProjectStorageSnapshot(project.Name, storage));
+        }
+
+        var first = reports[0].Storage;
+
+        return first with { Projects = reports };
+    }
+
+    private static StorageSnapshot NotRunning(ProjectConfig project) => new(
+        EngineEnabled: project.Capacity.Enabled,
+        Capacity: null,
+        LastCapacityCheckUtc: null,
+        LastCompaction: null,
+        LastEmergencyPurge: null,
+        WriteFaults: 0,
+        MetricWritesPaused: false,
+        LastError: new StorageErrorSnapshot(
+            "storage",
+            "The storage engine for this project is not running.",
+            DateTimeOffset.UtcNow));
+}
+
+/// <summary>
 /// The append path: the only place that writes new rows, and the one part of storage that has to
 /// stay simple enough to trust. It creates the two raw tables once and then bulk-copies them.
 /// <para>
@@ -35,14 +96,17 @@ public sealed class MonitoringRepository
     private bool _schemaReady;
 
     public MonitoringRepository(
-        IOptions<MonitoringOptions> options,
-        IOptions<StorageOptions> storage,
+        ProjectConfig project,
         StorageState state,
         MaintenanceCoordinator coordinator,
         ILogger<MonitoringRepository> logger)
     {
-        _connectionString = options.Value.ConnectionString;
-        _storage = storage.Value;
+        ArgumentNullException.ThrowIfNull(project);
+
+        // One project, one database. Everything the append path needs is read from the project
+        // it was built for, so two projects can never write to each other's tables by accident.
+        _connectionString = project.ConnectionString;
+        _storage = project.Storage;
         _state = state;
         _coordinator = coordinator;
         _logger = logger;

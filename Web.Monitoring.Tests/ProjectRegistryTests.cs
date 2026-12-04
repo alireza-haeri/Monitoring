@@ -1,0 +1,232 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace Web.Monitoring.Tests;
+
+/// <summary>
+/// The read model the running loops use, and the seam that makes "an edit takes effect without a
+/// restart" true: a write to the configuration database has to reach a registry that is already
+/// being read, and a configuration database that cannot be opened has to leave the host working.
+/// </summary>
+public sealed class ProjectRegistryTests : IDisposable
+{
+    private readonly string _path;
+    private readonly ConfigStore _store;
+
+    public ProjectRegistryTests()
+    {
+        _path = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(),
+            "monitoring-registry-" + Guid.NewGuid().ToString("N") + ".db");
+
+        _store = new ConfigStore(_path, NullLogger<ConfigStore>.Instance);
+    }
+
+    public void Dispose()
+    {
+        foreach (var suffix in new[] { string.Empty, "-wal", "-shm" })
+        {
+            var file = _path + suffix;
+            try
+            {
+                if (System.IO.File.Exists(file))
+                {
+                    System.IO.File.Delete(file);
+                }
+            }
+            catch (IOException)
+            {
+                // A test that cannot clean up after itself has failed for a different reason.
+            }
+        }
+    }
+
+    private ProjectRegistry Registry() => new(
+        _store,
+        Options.Create(Bootstrap()),
+        Options.Create(new StorageOptions()),
+        Options.Create(new CapacityOptions()),
+        Options.Create(new CompactionOptions()),
+        Options.Create(new RetentionOptions()),
+        NullLogger<ProjectRegistry>.Instance);
+
+    [Fact]
+    public async Task TheFirstRunSeedsTheDatabaseFromAppsettings()
+    {
+        var registry = Registry();
+        await registry.InitialiseAsync();
+
+        Assert.True(registry.UsingConfigDatabase);
+
+        // One project, named after the database in the connection string rather than after the
+        // word "default": a name an operator recognises is worth more than a generated one.
+        var project = Assert.Single(registry.Projects);
+        Assert.Equal("monitoring", project.Name);
+        Assert.Equal("https://alpha.example/metrics", project.MetricProbe.Url);
+        Assert.Equal(new[] { "api", "panel" }, project.HealthTargets.Select(target => target.Target).ToArray());
+    }
+
+    [Fact]
+    public async Task AnEditMadeInTheStoreReachesTheRegistryWithoutARestart()
+    {
+        var registry = Registry();
+        await registry.InitialiseAsync();
+
+        var before = registry.Version;
+        await registry.RefreshAsync();
+        Assert.Equal(before, registry.Version);
+
+        await _store.UpsertProjectAsync(new ProjectConfig
+        {
+            Name = "beta",
+            ConnectionString = "Server=localhost;Database=beta;",
+            MetricProbe = new ProbeOptions { Url = "https://beta.example/metrics", IntervalSeconds = 30 }
+        });
+
+        await registry.RefreshAsync();
+
+        Assert.NotEqual(before, registry.Version);
+        Assert.NotNull(registry.Find("beta"));
+        Assert.Equal(2, registry.Projects.Count);
+    }
+
+    [Fact]
+    public async Task AProbeIntervalChangedInTheStoreIsReadOnTheNextRefresh()
+    {
+        var registry = Registry();
+        await registry.InitialiseAsync();
+
+        Assert.Equal(60, registry.Projects[0].MetricProbe.IntervalSeconds);
+
+        var project = registry.Projects[0];
+        project.MetricProbe.IntervalSeconds = 15;
+        await _store.UpsertProjectAsync(project);
+        await registry.RefreshAsync();
+
+        // The probe reads its options on every run, so this is the number the next scrape waits.
+        Assert.Equal(15, registry.Projects[0].MetricProbe.IntervalSeconds);
+    }
+
+    [Fact]
+    public async Task AnUnavailableStoreLeavesTheHostRunningFromAppsettings()
+    {
+        var blocker = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "monitoring-blocker-" + Guid.NewGuid().ToString("N"));
+        System.IO.File.WriteAllText(blocker, "not a directory");
+
+        try
+        {
+            var store = new ConfigStore(
+                System.IO.Path.Combine(blocker, "nested", "config.db"),
+                NullLogger<ConfigStore>.Instance);
+
+            var registry = new ProjectRegistry(
+                store,
+                Options.Create(Bootstrap()),
+                Options.Create(new StorageOptions()),
+                Options.Create(new CapacityOptions()),
+                Options.Create(new CompactionOptions()),
+                Options.Create(new RetentionOptions()),
+                NullLogger<ProjectRegistry>.Instance);
+
+            await registry.InitialiseAsync();
+
+            // Degraded but alive: the probes still know what to watch, and nothing throws.
+            Assert.False(registry.UsingConfigDatabase);
+            Assert.Equal("monitoring", Assert.Single(registry.Projects).Name);
+            Assert.Single(registry.DesiredProbes(), probe => probe.Key == "metric:monitoring");
+        }
+        finally
+        {
+            System.IO.File.Delete(blocker);
+        }
+    }
+
+    [Fact]
+    public async Task DesiredProbesAreNamedSoTwoProjectsCanHaveTheSameTarget()
+    {
+        var registry = Registry();
+        await registry.InitialiseAsync();
+
+        await _store.UpsertProjectAsync(new ProjectConfig
+        {
+            Name = "beta",
+            ConnectionString = "Server=localhost;Database=beta;",
+            MetricProbe = new ProbeOptions { Url = "https://beta.example/metrics" },
+            HealthTargets = { new ProbeOptions { Target = "api", Url = "https://beta.example/health" } }
+        });
+
+        await registry.RefreshAsync();
+
+        var keys = registry.DesiredProbes().Select(probe => probe.Key).ToArray();
+
+        // Both projects have a target called "api", and their loops must be different instances:
+        // the key carries the project, so neither stops the other.
+        Assert.Contains("health:monitoring/api", keys);
+        Assert.Contains("health:beta/api", keys);
+        Assert.Contains("metric:beta", keys);
+    }
+
+    [Fact]
+    public async Task ATargetThatCannotRunIsStillListedSoHealthCanExplainIt()
+    {
+        var registry = Registry();
+        await registry.InitialiseAsync();
+
+        // A target with no url is a misconfiguration, not an absence: /health has to be able to
+        // say "this is enabled and has nowhere to call", which only works if it is still listed.
+        await _store.UpsertHealthTargetAsync("monitoring", new ProbeOptions { Target = "broken", Enabled = true });
+        await registry.RefreshAsync();
+
+        var probe = Assert.Single(registry.DesiredProbes(), candidate => candidate.Key == "health:monitoring/broken");
+
+        Assert.False(probe.IsRunnable);
+        Assert.True(probe.WritesHealthRow);
+    }
+
+    [Fact]
+    public async Task OnlyProjectsWithADatabaseAreGivenAStorageEngine()
+    {
+        var registry = Registry();
+        await registry.InitialiseAsync();
+
+        await _store.UpsertProjectAsync(new ProjectConfig
+        {
+            Name = "not-ready",
+            ConnectionString = "   ",
+            MetricProbe = new ProbeOptions { Url = "https://x.example/metrics" }
+        });
+
+        await registry.RefreshAsync();
+
+        Assert.DoesNotContain("not-ready", registry.ActiveProjects.Select(project => project.Name).ToArray());
+        Assert.Contains("monitoring", registry.ActiveProjects.Select(project => project.Name).ToArray());
+    }
+
+    [Fact]
+    public async Task ADisabledProjectStopsBeingAskedForProbes()
+    {
+        var registry = Registry();
+        await registry.InitialiseAsync();
+
+        var project = registry.Projects[0];
+        project.Enabled = false;
+        await _store.UpsertProjectAsync(project);
+        await registry.RefreshAsync();
+
+        // Still listed, so /health can say it is switched off rather than pretending it does not
+        // exist - but no probe is started for it.
+        Assert.NotNull(registry.Find("monitoring"));
+        Assert.Empty(registry.ActiveProjects);
+    }
+
+    private static MonitoringOptions Bootstrap() => new()
+    {
+        ConnectionString = "Server=localhost,1433;Database=monitoring;Trusted_Connection=True;TrustServerCertificate=True",
+        ApiMetrics = new ProbeOptions { Url = "https://alpha.example/metrics", IntervalSeconds = 60 },
+        HealthTargets =
+        {
+            new ProbeOptions { Target = "api", Url = "https://alpha.example/health", IntervalSeconds = 60 },
+            new ProbeOptions { Target = "panel", Url = "https://alpha.example/panel/health", IntervalSeconds = 60, InitialDelaySeconds = 20 }
+        }
+    };
+}

@@ -19,6 +19,13 @@ public sealed class MonitoringOptions
     public int HttpTimeoutSeconds { get; set; } = 15;
 
     /// <summary>
+    /// Where the configuration database lives. A SQLite file beside the monitor, so it needs no
+    /// server, no login and nothing to install - and it is available before any database connection
+    /// can be made, which is the whole reason the configuration does not live in SQL Server.
+    /// </summary>
+    public string ConfigDatabasePath { get; set; } = ConfigStore.DefaultFileName;
+
+    /// <summary>
     /// Consecutive failed runs of an enabled probe before <c>/health</c> answers
     /// Unhealthy (503) instead of Degraded (200).
     /// </summary>

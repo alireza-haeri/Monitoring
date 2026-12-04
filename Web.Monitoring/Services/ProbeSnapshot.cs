@@ -17,6 +17,12 @@ public sealed record ProbeSnapshot(
     string? LastMessage,
     string? LastError)
 {
+    /// <summary>
+    /// When this probe first appeared. A probe that has never run is explained by its start
+    /// delay, so the watchdog needs to know how long it has had to make its first run - and
+    /// that is only answerable from the moment it was registered.
+    /// </summary>
+    public DateTimeOffset RegisteredAtUtc { get; init; } = DateTimeOffset.UtcNow;
     public static ProbeSnapshot NotStarted(string name) =>
         new(
             Name: name,

@@ -15,16 +15,16 @@ public sealed class ProbeHttpClient
     public const string ClientName = "probe";
 
     private readonly IHttpClientFactory _httpClientFactory;
-    private readonly MonitoringOptions _options;
+    private readonly ProjectRegistry _registry;
     private readonly ILogger<ProbeHttpClient> _logger;
 
     public ProbeHttpClient(
         IHttpClientFactory httpClientFactory,
-        IOptions<MonitoringOptions> options,
+        ProjectRegistry registry,
         ILogger<ProbeHttpClient> logger)
     {
         _httpClientFactory = httpClientFactory;
-        _options = options.Value;
+        _registry = registry ?? throw new ArgumentNullException(nameof(registry));
         _logger = logger;
     }
 
@@ -48,8 +48,13 @@ public sealed class ProbeHttpClient
     {
         var url = probe.Url!;
         var requestUrl = CacheBuster.AddRandomQuery(url);
+        // Read per call, not once at construction: the timeout is one of the settings an
+        // operator changes from the admin panel, and a stale one would keep applying the old
+        // limit to every request until the host was restarted.
+        var httpTimeout = _registry.Host.HttpTimeout;
+
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_options.HttpTimeout);
+        timeout.CancelAfter(httpTimeout);
 
         var client = _httpClientFactory.CreateClient(ClientName);
         var startedAt = Stopwatch.GetTimestamp();
@@ -75,7 +80,7 @@ public sealed class ProbeHttpClient
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new TimeoutException($"{url} did not answer within {_options.HttpTimeout.TotalSeconds:0.#}s.");
+            throw new TimeoutException($"{url} did not answer within {httpTimeout.TotalSeconds:0.#}s.");
         }
     }
 }
