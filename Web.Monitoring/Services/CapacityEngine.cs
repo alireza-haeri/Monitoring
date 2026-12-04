@@ -51,7 +51,7 @@ public sealed class CapacityEngine : BackgroundService
         }
 
         _logger.LogInformation(
-            "Capacity engine measuring every {Interval} at thresholds {CompactEarly}/{Trim}/{HealthOnly}/{Emergency}% of the ceiling, "
+            "Capacity engine measuring every {Interval:0.#} minute(s) at thresholds {CompactEarly}/{Trim}/{HealthOnly}/{Emergency}% of the ceiling, "
             + "budget {Budget}% of it.",
             _options.PollInterval.TotalMinutes,
             _options.OrderedThresholds.CompactEarly,

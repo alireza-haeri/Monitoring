@@ -71,7 +71,7 @@ public sealed class CompactionEngine : BackgroundService
         }
 
         _logger.LogInformation(
-            "Compaction runs at {Hours} UTC, checks every {Poll} minute(s), and waits at least {MinInterval} between passes "
+            "Compaction runs at {Hours} UTC, checks every {Poll:0.#} minute(s), and waits at least {MinInterval:0.#} minute(s) between passes "
             + "unless a write was refused.",
             hours.Count == 0 ? "(no scheduled hour)" : string.Join(", ", hours),
             _options.PollInterval.TotalMinutes,
