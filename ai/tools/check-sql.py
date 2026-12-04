@@ -27,7 +27,7 @@ If `sqlglot` is importable it also parses each statement for real, which catches
 what the rules above cannot. It is optional on purpose - the checks that caught the
 two real defects have no dependencies, and a checker that cannot run is not a check.
 
-Usage: python3 tools/check-sql.py [path ...]      (default: Web.Monitoring)
+Usage: python3 ai/tools/check-sql.py [path ...]      (default: Web.Monitoring)
 Exit status: 0 clean, 1 findings.
 """
 

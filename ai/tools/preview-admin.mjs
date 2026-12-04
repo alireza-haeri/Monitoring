@@ -6,7 +6,7 @@
 // IndexModel.cs rather than copied here, so a section added to the model shows up here too. The
 // stylesheet and the script are the real files, served from their real paths.
 //
-// Run from the repository root:  node tools/preview-admin.mjs [port]
+// Run from the repository root:  node ai/tools/preview-admin.mjs [port]
 
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";

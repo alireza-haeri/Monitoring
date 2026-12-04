@@ -5,7 +5,7 @@ namespace Web.Monitoring.Tests;
 /// <summary>
 /// The DDL the monitor ships, checked as text.
 /// <para>
-/// <c>tools/check-sql.py</c> checks the same constants with a real grammar - comments, reserved
+/// <c>ai/tools/check-sql.py</c> checks the same constants with a real grammar - comments, reserved
 /// words, statement parsing, and whether every table a query names is one the schema creates. It
 /// is the stronger of the two and it runs in CI. These tests repeat the two rules that have each
 /// cost a debugging round, because <c>dotnet test</c> is what someone runs at 22:00 on their own
@@ -29,7 +29,7 @@ public sealed class MonitoringSchemaTests
     /// <summary>
     /// The words T-SQL reserves. A column may still be called one of them - bracketed - and this is
     /// what tells "bracketed" apart from "a syntax error waiting for a server to meet it".
-    /// Mirrored in <c>tools/check-sql.py</c>; keep the two in step.
+    /// Mirrored in <c>ai/tools/check-sql.py</c>; keep the two in step.
     /// </summary>
     private static readonly HashSet<string> ReservedWords = new(
         """

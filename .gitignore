@@ -69,7 +69,7 @@ servicefabric/
 __pycache__/
 *.pyc
 
-# Node tooling. Only the admin page check uses it, and it installs into tools/ so that its
+# Node tooling. Only the admin page check uses it, and it installs into ai/tools/ so that its
 # dependencies sit next to the script that imports them.
 node_modules/
 package-lock.json

@@ -54,8 +54,8 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
-          if command -v python3 >/dev/null 2>&1; then python3 tools/check-delimiters.py;
-          elif command -v python >/dev/null 2>&1; then python tools/check-delimiters.py;
+          if command -v python3 >/dev/null 2>&1; then python3 ai/tools/check-delimiters.py;
+          elif command -v python >/dev/null 2>&1; then python ai/tools/check-delimiters.py;
           else echo "no python on this runner, skipping"; fi
 
       # The SQL the monitor sends is checked with a grammar rather than by eye. Two defects shipped
@@ -71,9 +71,9 @@ jobs:
         run: |
           set -o pipefail
           if command -v python3 >/dev/null 2>&1; then
-            python3 tools/check-sql.py 2>&1 | tee sql.log
+            python3 ai/tools/check-sql.py 2>&1 | tee sql.log
           elif command -v python >/dev/null 2>&1; then
-            python tools/check-sql.py 2>&1 | tee sql.log
+            python ai/tools/check-sql.py 2>&1 | tee sql.log
           else
             echo "no python on this runner, skipping"
           fi
@@ -110,8 +110,8 @@ jobs:
           if [ "${{ inputs.os }}" = "windows-latest" ]; then
             echo "the page is rendered by the check on the other runner; this one covers the suite"
           elif command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1; then
-            npm --prefix tools install --no-audit --no-fund --loglevel error
-            node tools/check-admin-page.mjs 2>&1 | tee adminpage.log
+            npm --prefix ai/tools install --no-audit --no-fund --loglevel error
+            node ai/tools/check-admin-page.mjs 2>&1 | tee adminpage.log
           else
             echo "no node or npm on this runner, so the page check is skipped"
           fi
@@ -174,7 +174,7 @@ jobs:
         shell: bash
         run: |
           for log in dashboards.log adminpage.log sql.log restore.log build.log test.log publish.log; do
-            if [ -f "$log" ]; then bash tools/ci-diagnostics.sh "$log"; fi
+            if [ -f "$log" ]; then bash ai/tools/ci-diagnostics.sh "$log"; fi
           done
 
       - name: Gate

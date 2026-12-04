@@ -40,8 +40,8 @@ if ! command -v dotnet >/dev/null 2>&1; then
 fi
 
 if command -v python3 >/dev/null 2>&1; then
-    if [ -f "$root/tools/check-delimiters.py" ]; then
-        python3 "$root/tools/check-delimiters.py" || true
+    if [ -f "$root/ai/tools/check-delimiters.py" ]; then
+        python3 "$root/ai/tools/check-delimiters.py" || true
     fi
 
     # A broken dashboard draws an empty panel rather than an error, so it is checked here instead

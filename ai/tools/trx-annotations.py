@@ -11,7 +11,7 @@ The TRX file is the right source rather than the console log: it carries the tes
 name, the outcome and the assertion message as structured data, so no parsing has
 to guess at where a message starts.
 
-Usage: python3 tools/trx-annotations.py [path-or-glob ...]     (default: TestResults)
+Usage: python3 ai/tools/trx-annotations.py [path-or-glob ...]     (default: TestResults)
 """
 
 from __future__ import annotations

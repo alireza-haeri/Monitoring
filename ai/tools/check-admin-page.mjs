@@ -12,7 +12,7 @@
 // that every section draws something, that a project can be created before any project exists,
 // and that the Host and password forms post the fields the endpoints bind to.
 //
-// Run from the repository root:  node tools/check-admin-page.mjs
+// Run from the repository root:  node ai/tools/check-admin-page.mjs
 
 import { readFileSync } from "node:fs";
 import { JSDOM, VirtualConsole } from "jsdom";

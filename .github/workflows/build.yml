@@ -49,7 +49,7 @@ jobs:
   # The SQL, executed.
   #
   # Everything else that checks the schema reads it as text: a column list compared against the
-  # query that uses it, a reserved-word list applied to a string. tools/check-sql.py gives it a
+  # query that uses it, a reserved-word list applied to a string. ai/tools/check-sql.py gives it a
   # grammar, which is a real improvement and still not the thing that matters - a grammar says a
   # batch is well formed, not that it creates what the jobs then ask for. Two defects reached a
   # host and neither was a spelling mistake anyone could have seen: a batch that would not parse,
@@ -146,9 +146,9 @@ jobs:
         shell: bash
         run: |
           if command -v python3 >/dev/null 2>&1; then
-            python3 tools/trx-annotations.py TestResults
+            python3 ai/tools/trx-annotations.py TestResults
           elif command -v python >/dev/null 2>&1; then
-            python tools/trx-annotations.py TestResults
+            python ai/tools/trx-annotations.py TestResults
           else
             echo "no python on this runner, skipping"
           fi

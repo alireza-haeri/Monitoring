@@ -45,7 +45,7 @@
 - [x] B1. `admin.js`: نام‌های PascalCase در Writing/Compaction در حالی که API camelCase
       می‌فرستد → فیلدها خالی رندر می‌شدند و Save مقدار خالی روی تنظیم سالم می‌نوشت.
       رفع شد + چک رگرسیون.
-- [x] B2. `tools/ci-diagnostics.sh`: خطِ بعد از `Error Message:` دور انداخته می‌شد. رفع شد.
+- [x] B2. `ai/tools/ci-diagnostics.sh`: خطِ بعد از `Error Message:` دور انداخته می‌شد. رفع شد.
 - [x] B3. assetهای `wwwroot` هر دو در گیت track شده‌اند (`git ls-files` تأیید کرد)؛ SDK
       پروژه‌ی وب `wwwroot` را خودش منتشر می‌کند، پس چیدنِ آن در csproj لازم نیست.
 
