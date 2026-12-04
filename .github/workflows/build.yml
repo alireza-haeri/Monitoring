@@ -118,6 +118,7 @@ jobs:
         # A filter that matches nothing, or an environment variable that never arrived, is a green
         # job that verified nothing - which is the exact failure mode this job exists to avoid, so
         # it is checked rather than assumed.
+        if: always()
         shell: bash
         run: |
           set -o pipefail
@@ -130,11 +131,27 @@ jobs:
             echo "::error::the SQL Server schema tests did not run"
             exit 1
           fi
-          if grep -q "result=\"NotExecuted\"" "$trx"; then
+          if grep -q 'outcome="NotExecuted"' "$trx"; then
             echo "::error::the SQL Server schema tests were skipped - MONITORING_TEST_SQLSERVER did not arrive"
             exit 1
           fi
           echo "ran: $(grep -c 'UnitTestResult' "$trx") results from $trx"
+
+      # The runner's log is on a blob host that is not reachable from where this branch is worked
+      # on, so `gh run view --log` ends in a bare EOF and a failure here is otherwise a bare
+      # "Process completed with exit code 1". Annotations are part of the check run and always are,
+      # so the results are read here and the failure is published where it can be seen.
+      - name: Report which test failed and why
+        if: always()
+        shell: bash
+        run: |
+          if command -v python3 >/dev/null 2>&1; then
+            python3 tools/trx-annotations.py TestResults
+          elif command -v python >/dev/null 2>&1; then
+            python tools/trx-annotations.py TestResults
+          else
+            echo "no python on this runner, skipping"
+          fi
 
       - name: Upload the test results
         if: always()

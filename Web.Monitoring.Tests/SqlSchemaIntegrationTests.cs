@@ -240,14 +240,22 @@ public sealed class SqlSchemaIntegrationTests : IAsyncLifetime
         var snapshot = await repository.ReadCapacityAsync(CancellationToken.None);
 
         Assert.Equal(_database, snapshot.DatabaseName);
+
+        // What the measurement has to be true of, rather than what one particular database happens
+        // to hold. The ceiling is deliberately not asserted: a file with no growth limit has none,
+        // and CapacityLadder says so in a note instead of inventing a number - which is correct
+        // behaviour, and asserting MaxMb > 0 would have been a test of the container's default
+        // growth limit rather than of this code.
         Assert.True(snapshot.UsedMb >= 0, $"used {snapshot.UsedMb} MB is not a measurement");
         Assert.True(snapshot.DataFileMb > 0, $"the data files measure {snapshot.DataFileMb} MB");
-        Assert.True(snapshot.MaxMb > 0, $"the data files may grow to {snapshot.MaxMb} MB");
+
+        // The assertion that catches a measurement which overflowed. Pages times eight overflows an
+        // int at about two terabytes, and a negative used figure reads as empty space - a fill
+        // percentage below zero, which no database can have.
+        Assert.InRange(snapshot.UsedPercentOfMax, 0d, 100d);
 
         // A database this size is nowhere near a threshold, so the ladder must not have invented an
-        // emergency. This is the assertion that catches a measurement that wrapped around: a
-        // negative used figure would read as empty space, and so would a ceiling that had become
-        // enormous - either way the level would be wrong and nothing would say so.
+        // emergency.
         Assert.Equal(CapacityLevel.Normal, snapshot.Level);
     }
 
