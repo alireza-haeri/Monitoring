@@ -165,7 +165,14 @@ public sealed class MaintenanceRepository
         var rollupsInserted = 0L;
         var spansProcessed = 0;
         var status = CompactionTrigger.Status.Completed;
-        var messages = new List<string>(plan.Warnings);
+
+        // Not seeded with plan.Warnings. Those describe the plan rather than what this pass did,
+        // they are already written to the log as warnings where they are produced, and they are
+        // the same three sentences on every pass of every day. Putting them here meant the one
+        // line an operator reads - "what did the pass do?" - opened with 330 characters of
+        // configuration trivia, and on a failure they crowded the actual error out of a column
+        // that holds 900.
+        var messages = new List<string>();
 
         try
         {

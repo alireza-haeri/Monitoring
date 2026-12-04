@@ -384,6 +384,65 @@ public sealed class SqlSchemaIntegrationTests : IAsyncLifetime
         // happened. That is the proof this line could not have been.
     }
 
+    /// <summary>
+    /// A whole pass, start to finish, against a database that holds nothing.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is the test whose absence let five statements ship unexecuted. Every other test here
+    /// runs one statement; a pass is the sequence a host actually runs, and the order matters - the
+    /// purges come last, which is why every earlier host died before reaching them and the fault
+    /// survived every test that existed.
+    /// </para>
+    /// <para>
+    /// And it asserts what the result <i>says</i>, because the message is the only evidence a pass
+    /// leaves. It used to open with the planner's warnings - three sentences about how retention
+    /// rules share a chain, identical on every pass of every day - which pushed the one thing an
+    /// operator came to read to the back of the line, and on a failure crowded the real error out
+    /// of a 900-character column.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public async Task AWholePassRunsAndSaysWhatItDid()
+    {
+        if (!Configured)
+        {
+            return;
+        }
+
+        await ExecuteAsync(MonitoringSchema.MaintenanceTablesSql);
+
+        var project = new ProjectConfig
+        {
+            Name = "schema-integration",
+            ConnectionString = new SqlConnectionStringBuilder(_server) { InitialCatalog = _database }.ConnectionString
+        };
+
+        var storage = new StorageState(project.Capacity);
+        var planner = new CompactionPlanner(new RetentionPolicyEngine(() => project.Retention), project.Storage);
+
+        var repository = new MaintenanceRepository(project, storage, NullLogger<MaintenanceRepository>.Instance);
+        var plan = planner.Build(DateTime.UtcNow, CapacityLevel.Normal);
+
+        var run = await repository.RunPassAsync(plan, CompactionTrigger.Manual, CancellationToken.None);
+
+        Assert.Equal(CompactionTrigger.Status.Completed, run.Status);
+
+        // The result describes the pass. The planner's warnings are written to the log where they
+        // are produced and are the same every time, so they do not belong in what a pass reports
+        // it did - and on a failure they would have crowded the error out of the column.
+        foreach (var warning in plan.Warnings)
+        {
+            Assert.DoesNotContain(warning, run.Message ?? string.Empty);
+        }
+
+        // And the pass is in the journal, which is the point of running one.
+        var journal = await QueryAsync("SELECT COUNT(*) AS runs FROM dbo.MaintenanceRuns");
+        Assert.Equal(
+            1L,
+            Convert.ToInt64(journal[0]["runs"], System.Globalization.CultureInfo.InvariantCulture));
+    }
+
     // -----------------------------------------------------------------------
     // Plumbing.
     // -----------------------------------------------------------------------
