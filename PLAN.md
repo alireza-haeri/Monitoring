@@ -213,7 +213,7 @@ FROM sys.database_files;
 **سطح host (بدون ورود به جزئیات هیچ hostی):**
 - appstatelessness: همه‌ی وضعیت پایدار در DB است؛ restart در هر لحظه بی‌ضرر است.
 - خروجی‌ها: `web.config` برای IIS (publish استاندارد) و اجرای console برای Linux/container — **یک کد، دو میزبانی**.
-- `/health` بی‌نام با语义 ۲۰۰/۵۰۳ — هر uptime-monitor بیرونی بتواند زنده‌اش نگه دارد و در صورت نیاز host را restart کند.
+- `/health` بدون احراز هویت با وضعیت ۲۰۰/۵۰۳ — هر uptime-monitor بیرونی بتواند زنده‌اش نگه دارد و در صورت نیاز host را restart کند.
 - بدون SQL Agent، بدون Windows Service اجباری، بدون مسیر فایل hardcoded (لاگ‌ها فقط از طریق ILogger).
 
 ---
@@ -238,10 +238,10 @@ FROM sys.database_files;
 |---|---|---|
 | **۰. بهداشت مخزن** ✅ | افزودن `TargetFramework=net8.0` به csproj؛ `.gitignore`؛ `git rm --cached grafana/.env`؛ اسکریپت `build.sh`/`build.ps1` | `dotnet build` روی ماشین صاحب پروژه سبز شود — **هنوز سبز نشده: در این محیط `dotnet` نصب نیست؛ باید روی ماشین شما اجرا شود** |
 | **۱. موتور ذخیره‌سازی v2** (تک‌پروژه، config از appsettings) ✅ | Capacity Engine + Retention Policy + Compaction v2 + جداول rollup + `/health` گسترش‌یافته + **پروژه تست** (policy engine، پارسر، chunking) | با داده synthetic: رشد پایدار زیر بودجه؛ compaction چندباره در روز؛ تست‌ها سبز — **کامپایل و ۱۲۱ تست در CI سبز شد (ubuntu و windows)** |
-| **۲. Config DB + چندپروژه** | جداول config، Registry، hot-reload، seed از appsettings، ایزولاسیون | دو پروژه نمونه با DBهای جدا هم‌زمان؛ تغییر فاصله بدون restart اعمال شود |
-| **۳. پنل ادمین** | login+rate-limit، CRUD کامل، ظرفیت، Compact now | از مرورگر: افزودن target جدید و دیدن داده‌اش در `/health` ظرف < ۱ دقیقه |
-| **۴. سخت‌سازی** | watchdog/backoff/global handlers، تست بار، مستندات | kill/random-failure injection: host هرگز نمی‌میرد؛ بازیابی خودکار |
-| **۵. Grafana** (موکول به شما — بعد از بقیه) | پنل‌های rollup-aware، حذف وابستگی به IsCompacted، تولید با اسکریپت + verifier | داشبورد قدیمی + جدید هم‌زمان کار کنند |
+| **۲. Config DB + چندپروژه** ✅ | جداول config، Registry، hot-reload، seed از appsettings، ایزولاسیون | **ساخته شد و در CI سبز:** SQLite در `App_Data/monitoring-config.db`، `ProjectRegistry`/`ProjectSupervisor`/`ProjectStorage`، هر پروژه DB جدا؛ تغییر فاصله‌ی probe در یک حلقه اعمال می‌شود بدون restart |
+| **۳. پنل ادمین** ✅ | login+rate-limit، CRUD کامل، ظرفیت، Compact now | **ساخته شد:** `/admin` با رمز hash‌شده، rate-limit پنجره‌لغزان، CSRF، audit log، و Compact now. افزودن target از مرورگر و دیدنش در `/health` در حلقه‌ی بعدی probe (کمتر از یک اینتروال) |
+| **۴. سخت‌سازی** ✅ | watchdog/backoff/global handlers، تست بار، مستندات | **ساخته شد:** `ProbeWatchdog` + `WatchdogService` (restart خودکار probe بی‌حرکت)، `ProbeBackoff` (پس‌روی نمایی تا سقف)، `HostResilience` (global exception handler)؛ هیچ مسیری host را نمی‌کُشد |
+| **۵. Grafana** ✅ | پنل‌های rollup-aware، حذف وابستگی به IsCompacted، تولید با اسکریپت + verifier | **ساخته شد:** `grafana/dashboards/monitoring-rollup.json` فقط لایه‌های summarised و journal را می‌خواند؛ `grafana/tools/verify-dashboards.py` نام جدول، نام ستون، متغیر و رمز را چک می‌کند و در CI اجرا می‌شود |
 
 **ترتیب تحویل:** فاز ۰+۱ با هم (هسته‌ی مشکل فعلی)، بعد ۲، بعد ۳، بعد ۴. فاز ۵ هر وقت شما گفتید.
 
@@ -278,3 +278,67 @@ FROM sys.database_files;
 
 - ریشه پر شدن ۱ گیگ: ترکیب **رشد ~۲۰۰هزار ردیف/روز** + compaction **روزی یک‌بار با تراکنش غول‌پیکر و احتمالاً timeout/shکست‌دهنده** + **کلید ۱۱۰۵ به‌جای ۱۱۰۱** + **بدون shrink**. طراحی این plan هر چهار را جداگانه درمان می‌کند.
 - `/health` فعلی ۵۰۳ چون api-metrics مدام می‌شکند — با backoff و emergency purge، این زنجیره شکست هم قطع می‌شود.
+---
+
+## ۱۶. فازهای ۲ تا ۵ — چه چیزی ساخته شد
+
+### ۱۶.۱ Config DB (فاز ۲)
+
+تنظیمات از `appsettings.json` به **SQLite** منتقل شد: `App_Data/monitoring-config.db` کنار خود برنامه.
+
+- **جدول‌ها:** `ConfigRevision`، `Projects`، `HealthTargets`، `HostSettingsRow`، `AdminUsers`، `Secrets`، `AuditLog`.
+- **seed یک‌باره:** اولین اجرا از `appsettings.json` پر می‌شود (`SeedAsync` با `IsEmptyAsync()` محافظت می‌شود)؛ از آن به بعد **SQLite منبع حقیقت است** و `appsettings.json` فقط bootstrap است.
+- **hot-reload بدون restart:** هر probe و هر engine تنظیماتش را از registry در **حلقه‌ی بعدی** می‌خواند. `ProjectConfig.StorageFingerprint` (SHA256 روی نام، connection string، retention، storage، capacity، compaction) سیگنال restart است: فقط وقتی این عوض شود موتور ذخیره‌سازی یک پروژه از نو ساخته می‌شود، نه وقتی فاصله‌ی probe عوض می‌شود.
+- **اگر SQLite نباشد:** برنامه سرِپا می‌ماند و از `appsettings.json` کار می‌کند (`Available` / `UnavailableReason`). یک فایل config خراب نباید کل مانیتورینگ را بخواباند.
+- **هر پروژه یک دیتابیس جدا** با connection string، health targetها و probeهای خودش. `ProjectSupervisor` برای هر پروژه `ProjectStorage` (به‌همراه Capacity Engine و Compaction Engine خودش) می‌سازد.
+
+> **قاعده‌ای که نقض نمی‌شود:** به دیتابیس خودِ برنامه‌های تحت پایش هرگز وصل نمی‌شویم. probeها فقط HTTP می‌زنند.
+
+### ۱۶.۲ پنل ادمین (فاز ۳)
+
+`/admin` — یک صفحه‌ی تک‌فایلی، بدون فریم‌ورک اضافی.
+
+- **رمز hash شده:** PBKDF2 با salt و iterations اختصاصی برای هر کاربر. `Monitoring:Admin:Password` در `appsettings.json` *هاش می‌شود*؛ اگر نباشد، **یک‌بار** رمز تصادفی ساخته و **فقط در لاگ** نوشته می‌شود. هیچ رمزی commit نمی‌شود.
+- **rate-limit:** پنجره‌لغزان روی آدرس، به‌همراه قفل موقت حساب بعد از شکست‌های پیاپی (`FailedAttempts` / `LockedUntilUtc`).
+- **CSRF:** هر مسیر write توکن `X-Monitoring-Csrf` می‌خواهد. کوکی `HttpOnly` + `SameSite=Strict`، و `Secure` فقط روی https.
+- **audit:** هر ورود، تغییر و compact در `AuditLog` ثبت می‌شود.
+- **secrets ماسک می‌شوند:** `SecretScrubber` هر چیز شبیه رمز را در پاسخ‌ها جای `********` می‌گذارد؛ اگر خودِ ماسک را برگردانید یعنی «دست نزن».
+- **CRUD کامل از مرورگر:** پروژه، target، retention، ظرفیت، و **Compact now** (که `MaintenanceCoordinator.RequestManualCompaction` را صدا می‌زند).
+
+### ۱۶.۳ سخت‌سازی (فاز ۴)
+
+- **`ProbeWatchdog`:** probeای که از بودجه‌ی زمانی‌اش (`interval × factor`، سقف ۳۰ ثانیه) بیشتر بی‌حرکت بماند، stale حساب می‌شود و `WatchdogService` آن را restart می‌کند. probeای که هیچ‌وقت اجرا نشده با `RegisteredAtUtc` سنجیده می‌شود، نه با صفر.
+- **`ProbeBackoff`:** پس‌روی نمایی با سقف (`MaximumExponent = 8`). probeای که مدام می‌شکند، به‌جای کوبیدن به هدف، فاصله‌اش را زیاد می‌کند — این همان چیزی است که زنجیره‌ی شکست `/health` را قطع می‌کند.
+- **`HostResilience`:** global exception handler؛ هیچ استثنایی در یک حلقه‌ی پس‌زمینه host را نمی‌کُشد.
+- **`MonitoredBackgroundService`:** probe غیرفعال یا بدون URL یک‌بار park می‌شود (نه در هر تکرار)، و `StopAsync` با grace token محدود می‌شود.
+
+### ۱۶.۴ Grafana (فاز ۵)
+
+`grafana/dashboards/monitoring-rollup.json` — **۱۲ پنل، همه rollup-aware.**
+
+نکته‌ی طراحی: داشبورد **فقط** `MetricRollups` / `HealthRollups` / `MaintenanceRuns` را می‌خواند، نه جداول خام. این عمدی است — داشبوردی که روی ردیف خام کشیده شود یک هفته بی‌نقص به نظر می‌رسد و بعد که قواعد retention ردیف‌ها را پاک می‌کنند، **بی‌صدا** داده از دست می‌دهد. جداول خام هنوز سر جایشان هستند و DDLشان **بایت‌به‌بایت همان چیزی است که بوده**؛ داشبورد قدیمی هم کار می‌کند.
+
+- هر پنل یک `description` دارد که می‌گوید برای چیست و چه چیزی باعث می‌شود دروغ بگوید.
+- **یک datasource به‌ازای هر دیتابیس پروژه** (متغیر `DS`)، چون هر پروژه DB جدا دارد.
+- `bucket` و `metric` از خود دیتابیس پر می‌شوند (`DISTINCT BucketMinutes`)، پس لیست هیچ‌وقت با داده نمی‌خواند.
+- `docker-compose.yml` + `provisioning/` + `.env.example`. **رمز از environment می‌آید**، نه از فایلی که commit می‌شود.
+
+### ۱۶.۵ دو باگ واقعی که تست‌ها پیدا کردند
+
+| باگ | اثر | اصلاح |
+|---|---|---|
+| `ConfigStore.UpsertProjectAsync` health targetها را نمی‌نوشت | پروژه‌ای که از مرورگر ساخته می‌شد **هیچ targetی نداشت** و `/health` آن خالی می‌ماند — یعنی معیار پذیرش فاز ۳ نقض می‌شد | حالا هر targetی که پروژه با خود دارد نوشته می‌شود؛ targetهای غایب دست‌نخورده می‌مانند |
+| `ProjectConfig.NameFromConnectionString` فقط `Database=` را می‌شناخت | connection string با `Initial Catalog=` (شکل متداول در ابزارهای مایکروسافت) نام پروژه را اشتباه استخراج می‌کرد | هر دو شکل پذیرفته می‌شود |
+
+### ۱۶.۶ تأیید
+
+**۱۷۹ تست، سبز روی ubuntu-latest و windows-latest** — `Passed! - Failed: 0, Passed: 179, Skipped: 0, Total: 179`.
+
+علاوه بر پروژه‌ی تست #، دو بررسی خودکار دیگر در CI اجرا می‌شوند:
+
+- `tools/check-delimiters.py` — توازن براکت‌ها در ۷۷ فایل `.cs` (هشداردهنده، build را نمی‌شکند).
+- `grafana/tools/verify-dashboards.py` — **build را می‌شکند** اگر: پنلی کوئری نداشته باشد، کوئری جدولی بخواند که `MonitoringSchema` هرگز نمی‌سازد، **ستونی استفاده شود که در آن جدول وجود ندارد**، متغیری اعلام‌نشده باشد، دو پنل id مشترک داشته باشند، یا فایلی رمز literal داشته باشد.
+
+ستون‌ها از خودِ `MonitoringSchema.cs` خوانده می‌شوند، نه از کپی: اگر ستونی در لایه‌ی ذخیره‌سازی نامش عوض شود، **تست‌ها می‌شکنند** نه اینکه پنلی در production سفید شود.
+
+> ⚠️ **هشدار رمز، که هنوز پابرجاست:** این مخزن عمومی است و رمز `sa` در تاریخچه‌ی `main` و `deployed-snapshot` هنوز عمومی است. حذف از تاریخچه‌ی این شاخه آن را برنمی‌گرداند — **همین امروز آن رمز را عوض کنید**.

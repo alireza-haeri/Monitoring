@@ -50,12 +50,9 @@ Properties/PublishProfiles/
 *.pubxml.user
 
 # ---------------------------------------------------------------------------
-# Deployment assets that belong to a deployment, not to this repository: the Grafana
-# stack (data source, dashboard, compose file, .env with the SQL password) and the
-# analysis notes written against one particular database. Both stay on the machine
-# they were written on and are deliberately not part of the public repository.
+# Analysis notes written against one particular database. They name that database and
+# the server it lives on, so they stay on the machine they were written on.
 # ---------------------------------------------------------------------------
-Web.Monitoring/grafana/
 Web.Monitoring/docs/
 
 # ---------------------------------------------------------------------------

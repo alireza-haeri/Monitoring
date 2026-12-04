@@ -39,13 +39,22 @@ if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
     throw 'The dotnet SDK was not found on PATH. Install .NET SDK 8.0 or newer (https://dotnet.microsoft.com/download) and run this script again.'
 }
 
-$check = Join-Path $root 'tools\check-delimiters.py'
-if (Test-Path $check) {
-    # Cheap insurance that runs anywhere: the delimiters balance. It is not a compiler and it
-    # never blocks the build, so a machine without Python simply skips it.
-    $python = Get-Command python -ErrorAction SilentlyContinue
-    if ($python) {
+$python = Get-Command python -ErrorAction SilentlyContinue
+if (-not $python) { $python = Get-Command python3 -ErrorAction SilentlyContinue }
+
+if ($python) {
+    $check = Join-Path $root 'tools\check-delimiters.py'
+    if (Test-Path $check) {
+        # Cheap insurance that runs anywhere: the delimiters balance. It is not a compiler and it
+        # never blocks the build, so a machine without Python simply skips it.
         & $python.Source $check
+    }
+
+    $dashboards = Join-Path $root 'grafana\tools\verify-dashboards.py'
+    if (Test-Path $dashboards) {
+        # A broken dashboard draws an empty panel rather than an error, so this one does block.
+        & $python.Source $dashboards
+        if ($LASTEXITCODE -ne 0) { throw 'Dashboard verification failed.' }
     }
 }
 

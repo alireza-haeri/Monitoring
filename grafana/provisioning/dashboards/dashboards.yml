@@ -1,0 +1,16 @@
+# The dashboards are read from the folder this provider points at, which docker-compose mounts from
+# the repository. Editing a JSON file here and reloading is how a dashboard changes; nothing is
+# clicked into existence in a browser and then lost on the next container restart.
+apiVersion: 1
+
+providers:
+  - name: monitoring
+    orgId: 1
+    folder: Monitoring
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

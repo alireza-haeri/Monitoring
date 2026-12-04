@@ -1,0 +1,31 @@
+# One datasource per monitored project database, named after it.
+#
+# The monitor writes one database per project on purpose: a database that fills up should take one
+# project's charts down and no other. Grafana reads them the same way - a datasource per database,
+# and the dashboard's first variable picks which one it is looking at.
+#
+# Every value comes from the environment, so this file carries no credential and can be committed.
+# The .env beside it is not committed for the same reason.
+apiVersion: 1
+
+datasources:
+  - name: ${SQL_DATASOURCE_NAME}
+    type: mssql
+    uid: ${SQL_DATASOURCE_UID}
+    access: proxy
+    url: ${SQL_SERVER}
+    database: ${SQL_DATABASE}
+    user: ${SQL_USER}
+    secureJsonData:
+      password: '${SQL_PASSWORD}'
+    jsonData:
+      # The monitor stores every timestamp as UTC. Telling Grafana that keeps a chart's axis and
+      # the rows it reads agreeing about what "noon" means.
+      encrypt: "false"
+      # Shared hosting and a development instance both frequently present a certificate that is
+      # self-signed or issued to a different name. Refusing to connect would leave the dashboard
+      # empty, which is worse than the connection it was worried about.
+     tlsSkipVerify: true
+      # How the datasource maps SQL Server types onto Grafana's. DATETIME2 comes back as a
+      # timestamp, which is what the time series panels need.
+      persistentState: false

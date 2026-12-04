@@ -1,0 +1,7 @@
+# The password lives here, and this repository is public.
+.env
+.env.*
+!.env.example
+
+# Anything a container wrote.
+data/

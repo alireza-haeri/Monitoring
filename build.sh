@@ -39,8 +39,16 @@ if ! command -v dotnet >/dev/null 2>&1; then
     exit 127
 fi
 
-if command -v python3 >/dev/null 2>&1 && [ -f "$root/tools/check-delimiters.py" ]; then
-    python3 "$root/tools/check-delimiters.py" || true
+if command -v python3 >/dev/null 2>&1; then
+    if [ -f "$root/tools/check-delimiters.py" ]; then
+        python3 "$root/tools/check-delimiters.py" || true
+    fi
+
+    # A broken dashboard draws an empty panel rather than an error, so it is checked here instead
+    # of in a browser. This one does block the build.
+    if [ -f "$root/grafana/tools/verify-dashboards.py" ]; then
+        python3 "$root/grafana/tools/verify-dashboards.py" || exit 1
+    fi
 fi
 
 echo "==> building Web.Monitoring ($configuration)"

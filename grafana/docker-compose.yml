@@ -1,0 +1,35 @@
+# Grafana for the monitor's dashboards. Nothing here talks to a monitored application's database:
+# the only database it reads is the one the monitor writes to, one per project.
+#
+#   cp .env.example .env    then edit it
+#   docker compose up -d
+#
+# The dashboards are mounted read-only from the repository, so editing a JSON file and reloading
+# the page is enough - and a container restart cannot lose a dashboard that was drawn by hand.
+services:
+  grafana:
+    image: grafana/grafana:11.6.1
+    container_name: monitoring-grafana
+    restart: unless-stopped
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+
+      # Provisioning reads these. They are passed through rather than baked into the yml files so
+      # that no credential lives in a file that gets committed.
+      SQL_DATASOURCE_NAME: ${SQL_DATASOURCE_NAME}
+      SQL_DATASOURCE_UID: ${SQL_DATASOURCE_UID}
+      SQL_SERVER: ${SQL_SERVER}
+      SQL_DATABASE: ${SQL_DATABASE}
+      SQL_USER: ${SQL_USER}
+      SQL_PASSWORD: ${SQL_PASSWORD}
+    volumes:
+      - ./provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+
+volumes:
+  grafana-data:

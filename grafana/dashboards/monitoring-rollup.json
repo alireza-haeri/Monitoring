@@ -1,0 +1,574 @@
+{
+  "uid": "monitoring-rollup",
+  "title": "Monitoring — rollups",
+  "description": "Reads the summarised layers and the maintenance journal, so it keeps working after the raw rows have been deleted. One datasource per project database.",
+  "tags": [
+    "monitoring",
+    "rollups"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "DS",
+        "label": "Project database",
+        "type": "datasource",
+        "query": "mssql",
+        "current": {},
+        "hide": 0,
+        "refresh": 1,
+        "description": "One database per monitored project. Pick the one this dashboard should read."
+      },
+      {
+        "name": "bucket",
+        "label": "Bucket",
+        "type": "query",
+        "datasource": {
+          "type": "mssql",
+          "uid": "${DS}"
+        },
+        "query": "SELECT DISTINCT CAST(BucketMinutes AS nvarchar(16)) AS __text, BucketMinutes AS __value FROM dbo.MetricRollups ORDER BY BucketMinutes;",
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "current": {
+          "text": "60",
+          "value": "60"
+        },
+        "description": "The summarised layer to read. Coarser layers are kept far longer, so a wide range on a fine bucket is a chart with gaps in it."
+      },
+      {
+        "name": "metric",
+        "label": "Metric",
+        "type": "query",
+        "datasource": {
+          "type": "mssql",
+          "uid": "${DS}"
+        },
+        "query": "SELECT DISTINCT MetricName AS __text, MetricName AS __value FROM dbo.MetricRollups WHERE BucketMinutes = $bucket ORDER BY MetricName;",
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "current": {},
+        "description": "Every metric that has a summarised layer in this database."
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Availability",
+      "datasource": {
+        "type": "mssql",
+        "uid": "${DS}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 0,
+        "y": 84
+      },
+      "id": 1,
+      "description": "Share of checks that answered Healthy, over the dashboard's time range. Read from the hourly rollups, so it stays correct after the raw rows are gone.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "mssql",
+            "uid": "${DS}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT CAST(SUM(HealthyCount) AS float) * 100.0 / NULLIF(SUM(SampleCount), 0) AS availability FROM dbo.HealthRollups WHERE BucketMinutes = 60 AND $__timeFilter(BucketStartUtc);"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Checks recorded",
+      "datasource": {
+        "type": "mssql",
+        "uid": "${DS}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 6,
+        "y": 84
+      },
+      "id": 2,
+      "description": "How many probes were recorded in this window.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "mssql",
+            "uid": "${DS}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT SUM(SampleCount) AS checks FROM dbo.HealthRollups WHERE BucketMinutes = 60 AND $__timeFilter(BucketStartUtc);"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Raw metric rows",
+      "datasource": {
+        "type": "mssql",
+        "uid": "${DS}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 12,
+        "y": 84
+      },
+      "id": 3,
+      "description": "Rows still in dbo.MetricSamples for this window. A number that stops falling while compaction runs is a database that is growing faster than it is being cleaned.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "mssql",
+            "uid": "${DS}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT COUNT_BIG(*) AS rows FROM dbo.MetricSamples WHERE $__timeFilter(CollectedAtUtc);"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Deleted by maintenance",
+      "datasource": {
+        "type": "mssql",
+        "uid": "${DS}"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 6,
+        "x": 18,
+        "y": 84
+      },
+      "id": 4,
+      "description": "Raw rows summarised and deleted by the passes in this window.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "mssql",
+            "uid": "${DS}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT SUM(RawDeleted) AS deleted FROM dbo.MaintenanceRuns WHERE $__timeFilter(StartedAtUtc);"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "area",
+        "textMode": "auto"
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Availability over time",
+      "datasource": {
+        "type": "mssql",
+        "uid": "${DS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 89
+      },
+      "id": 5,
+      "description": "Hourly buckets. A dip is an outage, and the outage is the data: an unreachable target still produces a row, so the line drops instead of breaking.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "mssql",
+            "uid": "${DS}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT BucketStartUtc AS [time], CAST(SUM(HealthyCount) AS float) * 100.0 / NULLIF(SUM(SampleCount), 0) AS [availability %] FROM dbo.HealthRollups WHERE BucketMinutes = 60 AND $__timeFilter(BucketStartUtc) GROUP BY BucketStartUtc ORDER BY BucketStartUtc;"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Response time",
+      "datasource": {
+        "type": "mssql",
+        "uid": "${DS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 89
+      },
+      "id": 6,
+      "description": "The average bucket and the worst single check inside it. The gap between the two lines is where the slow requests hide.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "mssql",
+            "uid": "${DS}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT BucketStartUtc AS [time], AVG(AvgDurationMs) AS [average ms], MAX(MaxDurationMs) AS [worst ms] FROM dbo.HealthRollups WHERE BucketMinutes = 60 AND $__timeFilter(BucketStartUtc) GROUP BY BucketStartUtc ORDER BY BucketStartUtc;"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "table",
+      "title": "Targets in this window",
+      "datasource": {
+        "type": "mssql",
+        "uid": "${DS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 97
+      },
+      "id": 7,
+      "description": "One row per monitored site, worst first.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "mssql",
+            "uid": "${DS}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT Target, SUM(SampleCount) AS checks, CAST(SUM(HealthyCount) * 100.0 / NULLIF(SUM(SampleCount), 0) AS decimal(5,2)) AS [availability %], AVG(AvgDurationMs) AS [avg ms], MAX(MaxDurationMs) AS [worst ms] FROM dbo.HealthRollups WHERE BucketMinutes = 60 AND $__timeFilter(BucketStartUtc) GROUP BY Target ORDER BY [availability %];"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "rows",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "type": "table",
+      "title": "Maintenance passes",
+      "datasource": {
+        "type": "mssql",
+        "uid": "${DS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 97
+      },
+      "id": 8,
+      "description": "The monitor's own journal: what asked for each pass and what it did. On shared hosting there is no log file to read, so this is the evidence.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "mssql",
+            "uid": "${DS}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT TOP 50 StartedAtUtc, [Trigger], Kind, Status, RawDeleted, RollupsInserted, Spans, DurationMs, [Message] FROM dbo.MaintenanceRuns ORDER BY StartedAtUtc DESC;"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "rows",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Selected metric",
+      "datasource": {
+        "type": "mssql",
+        "uid": "${DS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 105
+      },
+      "id": 9,
+      "description": "Read from the summarised layer, so a metric whose raw rows have been deleted is still charted - coarser, but still there.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "mssql",
+            "uid": "${DS}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT BucketStartUtc AS [time], ValueAvg AS [average], ValueMin AS [minimum], ValueMax AS [maximum] FROM dbo.MetricRollups WHERE MetricName = '$metric' AND BucketMinutes = $bucket AND $__timeFilter(BucketStartUtc) ORDER BY BucketStartUtc;"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Samples stored per bucket",
+      "datasource": {
+        "type": "mssql",
+        "uid": "${DS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 105
+      },
+      "id": 10,
+      "description": "The same bucket arithmetic the storage engine uses, so a chart here and a chart there agree about where a bucket starts.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "mssql",
+            "uid": "${DS}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT DATEADD(MINUTE, (DATEDIFF(MINUTE, '2000-01-01', CollectedAtUtc) / $bucket) * $bucket, '2000-01-01') AS [time], COUNT_BIG(*) AS [samples] FROM dbo.MetricSamples WHERE $__timeFilter(CollectedAtUtc) GROUP BY DATEADD(MINUTE, (DATEDIFF(MINUTE, '2000-01-01', CollectedAtUtc) / $bucket) * $bucket, '2000-01-01') ORDER BY [time];"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "type": "table",
+      "title": "Busiest metrics",
+      "datasource": {
+        "type": "mssql",
+        "uid": "${DS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 113
+      },
+      "id": 11,
+      "description": "What is actually filling the database. A metric that writes thousands of rows an hour and is never looked at is the first candidate for a coarser retention rule.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "mssql",
+            "uid": "${DS}"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawSql": "SELECT TOP 25 MetricName, COUNT_BIG(*) AS rows, MIN(CollectedAtUtc) AS oldest, MAX(CollectedAtUtc) AS newest FROM dbo.MetricSamples WHERE $__timeFilter(CollectedAtUtc) GROUP BY MetricName ORDER BY rows DESC;"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "rows",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Rows deleted per pass",
+      "datasource": {
+        "type": "mssql",
+        "uid": "${DS}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 113
+      },
+      "id": 12,
+      "description": "Every pass that deleted anything. A run of passes deleting nothing while the database grows means the retention rules match nothing.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "mssql",
+            "uid": "${DS}"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawSql": "SELECT StartedAtUtc AS [time], CAST(RawDeleted AS float) AS [raw deleted] FROM dbo.MaintenanceRuns WHERE $__timeFilter(StartedAtUtc) ORDER BY StartedAtUtc;"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    }
+  ]
+}

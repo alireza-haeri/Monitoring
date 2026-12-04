@@ -20,6 +20,18 @@
     </ItemGroup>
 
     <ItemGroup>
+        <!-- The Grafana dashboards are data, not code, but they are checked by the test suite for
+             the same reason the SQL is: a query that names a table the monitor never creates does
+             not fail in Grafana, it draws an empty panel - and an empty panel looks exactly like a
+             system with nothing to report. Copying them here lets the tests read the real files
+             from the output directory instead of hunting for the repository root. -->
+        <Content Include="..\grafana\dashboards\*.json">
+            <Link>grafana\dashboards\%(Filename)%(Extension)</Link>
+            <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        </Content>
+    </ItemGroup>
+
+    <ItemGroup>
         <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
         <PackageReference Include="xunit" Version="2.9.2" />
         <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
