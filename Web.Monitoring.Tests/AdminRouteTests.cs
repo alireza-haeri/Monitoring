@@ -225,9 +225,18 @@ public class AdminRouteTests : IAsyncLifetime
     {
         // The other half of the invariant: a route that resolves to nothing at all is as broken as
         // one that resolves twice. A 404 here would mean the group was never mapped.
-        var body = await DescribeAsync("/admin");
+        var response = await _client.GetAsync("/admin");
+        var body = await response.Content.ReadAsStringAsync();
 
         Assert.DoesNotContain("matched multiple endpoints", body, StringComparison.OrdinalIgnoreCase);
-        Assert.False(string.IsNullOrWhiteSpace(body), "the panel answered with an empty body");
+        Assert.DoesNotContain("AmbiguousMatchException", body, StringComparison.OrdinalIgnoreCase);
+
+        // An empty answer has three different causes and they want three different fixes: 404 is a
+        // page nobody discovered, 500 is a page that was found and could not run, and 200 with
+        // nothing in it is a page that ran and drew nothing. The status code says which, so it is
+        // part of the message rather than something to go and find out later.
+        Assert.False(
+            string.IsNullOrWhiteSpace(body),
+            $"GET /admin answered {(int)response.StatusCode} {response.StatusCode} with an empty body");
     }
 }
