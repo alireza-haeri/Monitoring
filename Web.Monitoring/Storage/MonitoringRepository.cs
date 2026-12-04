@@ -24,8 +24,13 @@ public static class StorageReport
                 LastEmergencyPurge: null,
                 WriteFaults: 0,
                 MetricWritesPaused: false,
-                LastError: new StorageErrorSnapshot("configuration", "No project is configured, so no database is being watched.", DateTimeOffset.UtcNow),
-                Projects: Array.Empty<ProjectStorageSnapshot>());
+                LastError: new StorageErrorSnapshot(
+                    "configuration",
+                    "No project is configured, so no database is being watched.",
+                    DateTimeOffset.UtcNow))
+            {
+                Projects = Array.Empty<ProjectStorageSnapshot>()
+            };
         }
 
         var reports = new List<ProjectStorageSnapshot>(active.Count);

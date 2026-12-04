@@ -552,7 +552,7 @@ public sealed class ConfigStore
         while (await reader.ReadAsync(cancellationToken))
         {
             entries.Add(new AuditEntry(
-                ReadTime(reader, 0),
+                ReadTime(reader, 0) ?? DateTimeOffset.MinValue,
                 reader.GetString(1),
                 reader.GetString(2),
                 reader.IsDBNull(3) ? null : reader.GetString(3)));

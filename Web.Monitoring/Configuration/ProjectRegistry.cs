@@ -94,7 +94,7 @@ public sealed class ProjectRegistry
                 ProjectConfig.MetricProbeKey(project.Name),
                 project.Name,
                 metrics,
-                target: null,
+                Target: null,
                 WritesHealthRow: false));
 
             foreach (var target in project.HealthTargets)

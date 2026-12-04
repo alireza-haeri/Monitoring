@@ -52,7 +52,7 @@ public static class AdminEndpoints
     private static IResult ShowPage(
         HttpContext context,
         AdminAuthService auth,
-        AdminOptions options,
+        IOptions<AdminOptions> options,
         ConfigStore store,
         ProjectRegistry registry)
     {
@@ -130,7 +130,7 @@ public static class AdminEndpoints
         ProjectRegistry registry,
         ProjectSupervisor supervisor,
         MonitoringState state,
-        AdminOptions options,
+        IOptions<AdminOptions> options,
         CancellationToken cancellationToken)
     {
         if (!TryAuthenticate(context, auth, out _, out var failure))
@@ -194,9 +194,16 @@ public static class AdminEndpoints
         ProjectRegistry registry,
         CancellationToken cancellationToken)
     {
-        if (!TryAuthenticate(context, auth, out var username, out var failure) || !HasCsrfToken(context, auth, username))
+        // Two checks, not one: a caller cannot read an out parameter after a method that returned
+        // false, because the compiler has to assume it was never written.
+        if (!TryAuthenticate(context, auth, out var username, out var failure))
         {
-            return failure ?? Results.Json(new { status = "error", message = "the request was not sent by the panel" }, statusCode: StatusCodes.Status403Forbidden);
+            return failure!;
+        }
+
+        if (!HasCsrfToken(context, auth, username))
+        {
+            return Results.Json(new { status = "error", message = "the request was not sent by the panel" }, statusCode: StatusCodes.Status403Forbidden);
         }
 
         var name = (input.Name ?? string.Empty).Trim();
@@ -272,9 +279,16 @@ public static class AdminEndpoints
         ProjectRegistry registry,
         CancellationToken cancellationToken)
     {
-        if (!TryAuthenticate(context, auth, out var username, out var failure) || !HasCsrfToken(context, auth, username))
+        // Two checks, not one: a caller cannot read an out parameter after a method that returned
+        // false, because the compiler has to assume it was never written.
+        if (!TryAuthenticate(context, auth, out var username, out var failure))
         {
-            return failure ?? Results.Json(new { status = "error", message = "the request was not sent by the panel" }, statusCode: StatusCodes.Status403Forbidden);
+            return failure!;
+        }
+
+        if (!HasCsrfToken(context, auth, username))
+        {
+            return Results.Json(new { status = "error", message = "the request was not sent by the panel" }, statusCode: StatusCodes.Status403Forbidden);
         }
 
         var deleted = await store.DeleteProjectAsync(name, cancellationToken);
@@ -297,9 +311,16 @@ public static class AdminEndpoints
         ProjectRegistry registry,
         CancellationToken cancellationToken)
     {
-        if (!TryAuthenticate(context, auth, out var username, out var failure) || !HasCsrfToken(context, auth, username))
+        // Two checks, not one: a caller cannot read an out parameter after a method that returned
+        // false, because the compiler has to assume it was never written.
+        if (!TryAuthenticate(context, auth, out var username, out var failure))
         {
-            return failure ?? Results.Json(new { status = "error", message = "the request was not sent by the panel" }, statusCode: StatusCodes.Status403Forbidden);
+            return failure!;
+        }
+
+        if (!HasCsrfToken(context, auth, username))
+        {
+            return Results.Json(new { status = "error", message = "the request was not sent by the panel" }, statusCode: StatusCodes.Status403Forbidden);
         }
 
         var targetName = (input.Target ?? string.Empty).Trim();
@@ -352,9 +373,16 @@ public static class AdminEndpoints
         ProjectRegistry registry,
         CancellationToken cancellationToken)
     {
-        if (!TryAuthenticate(context, auth, out var username, out var failure) || !HasCsrfToken(context, auth, username))
+        // Two checks, not one: a caller cannot read an out parameter after a method that returned
+        // false, because the compiler has to assume it was never written.
+        if (!TryAuthenticate(context, auth, out var username, out var failure))
         {
-            return failure ?? Results.Json(new { status = "error", message = "the request was not sent by the panel" }, statusCode: StatusCodes.Status403Forbidden);
+            return failure!;
+        }
+
+        if (!HasCsrfToken(context, auth, username))
+        {
+            return Results.Json(new { status = "error", message = "the request was not sent by the panel" }, statusCode: StatusCodes.Status403Forbidden);
         }
 
         var deleted = await store.DeleteHealthTargetAsync(name, target, cancellationToken);
@@ -399,9 +427,16 @@ public static class AdminEndpoints
         ProjectRegistry registry,
         CancellationToken cancellationToken)
     {
-        if (!TryAuthenticate(context, auth, out var username, out var failure) || !HasCsrfToken(context, auth, username))
+        // Two checks, not one: a caller cannot read an out parameter after a method that returned
+        // false, because the compiler has to assume it was never written.
+        if (!TryAuthenticate(context, auth, out var username, out var failure))
         {
-            return failure ?? Results.Json(new { status = "error", message = "the request was not sent by the panel" }, statusCode: StatusCodes.Status403Forbidden);
+            return failure!;
+        }
+
+        if (!HasCsrfToken(context, auth, username))
+        {
+            return Results.Json(new { status = "error", message = "the request was not sent by the panel" }, statusCode: StatusCodes.Status403Forbidden);
         }
 
         var host = registry.Host.Clone();
@@ -479,9 +514,16 @@ public static class AdminEndpoints
         AdminAuthService auth,
         CancellationToken cancellationToken)
     {
-        if (!TryAuthenticate(context, auth, out var username, out var failure) || !HasCsrfToken(context, auth, username))
+        // Two checks, not one: a caller cannot read an out parameter after a method that returned
+        // false, because the compiler has to assume it was never written.
+        if (!TryAuthenticate(context, auth, out var username, out var failure))
         {
-            return failure ?? Results.Json(new { status = "error", message = "the request was not sent by the panel" }, statusCode: StatusCodes.Status403Forbidden);
+            return failure!;
+        }
+
+        if (!HasCsrfToken(context, auth, username))
+        {
+            return Results.Json(new { status = "error", message = "the request was not sent by the panel" }, statusCode: StatusCodes.Status403Forbidden);
         }
 
         try
