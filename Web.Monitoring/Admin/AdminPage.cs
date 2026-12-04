@@ -85,6 +85,7 @@ const MASK = "********";
 let state = null;
 let selected = null;
 let section = "project";
+let creating = false;
 
 const app = document.getElementById("app");
 const el = (tag, attrs, ...children) => {
@@ -184,6 +185,7 @@ function render() {
     el("span", { class: "muted" }, state.projects.length + " project(s) · " + state.runningProbes + " probe(s) running"),
     el("span", { style: "flex:1" }),
     el("span", { class: "muted" }, "signed in as " + USERNAME),
+    el("button", { onclick: () => { creating = true; selected = null; section = "project"; render(); } }, "New project"),
     el("button", { onclick: signOut }, "Sign out")));
 
   if (!USING_DB) {
@@ -197,13 +199,19 @@ function render() {
                 ["host", "Host"], ["activity", "Activity"]];
 
   app.append(el("nav", {}, tabs.map(([key, label]) =>
-    el("button", { "aria-selected": key === section ? "true" : "false", onclick: () => { section = key; render(); } }, label))));
+    el("button", { "aria-selected": key === section ? "true" : "false", onclick: () => { section = key; if (key !== "project") creating = false; render(); } }, label))));
 
   app.append(el("p", { id: "message" }));
 
   if (section === "activity") { renderActivity(); return; }
   if (section === "host") { renderHost(); return; }
-  if (!selected) { app.append(el("p", {}, "No project is configured yet. Create one under Project.")); return; }
+
+  // Creating a project has to be reachable before any project exists, so it is not buried behind
+  // a project selector that has nothing to select. It is also reachable afterwards, from the bar,
+  // because the second project is usually added while the first one is in front of you.
+  if (creating) { renderNewProject(); return; }
+
+  if (!selected) { app.append(el("p", {}, "No project is configured yet. Use New project above to add the first one.")); return; }
 
   app.append(el("label", { class: "muted" }, "Project"),
     el("select", { onchange: event => { selected = event.target.value; render(); } },
@@ -216,6 +224,48 @@ function render() {
   if (section === "storage") renderStorage(current);
   if (section === "capacity") renderCapacity(current);
   if (section === "compaction") renderCompaction(current);
+}
+
+function renderNewProject() {
+  const name = el("input", { value: "", placeholder: "my-project" });
+  const connectionString = el("input", { placeholder: "Server=localhost,1433;Database=Monitoring;User Id=...;Password=...;TrustServerCertificate=True" });
+  const enabled = el("input", { type: "checkbox" }); enabled.checked = true;
+  const sortOrder = el("input", { type: "number", value: 0 });
+
+  const form = el("fieldset", {},
+    el("legend", {}, "New project"),
+    el("p", { class: "muted" },
+      "A project is one monitored application with its own database, its own probes and its own retention rules. "
+      + "The monitor never connects to an application's own database - this connection string is the monitor's own store. "),
+    el("p", { class: "bad" },
+      "Create the database first. The monitor creates the tables inside it, never the database itself, "
+      + "so a connection string naming a database that does not exist will fail every write."),
+    el("label", {}, el("span", { class: "muted" }, "Name (no spaces, no slash)"), name),
+    el("label", {}, el("span", { class: "muted" }, "Connection string"), connectionString),
+    el("label", { style: "display:flex;gap:.4rem;align-items:center" }, enabled, el("span", {}, "Enabled")),
+    el("label", {}, el("span", { class: "muted" }, "Sort order"), sortOrder),
+    el("button", { class: "primary", onclick: () => createProject(name, connectionString, enabled, sortOrder) }, "Create project"));
+
+  app.append(form);
+  name.focus();
+}
+
+async function createProject(nameInput, connection, enabledBox, sort) {
+  const name = nameInput.value.trim();
+
+  if (!name) { say("a project name is required", true); return; }
+  if (/\s/.test(name) || name.includes("/")) { say("a project name may not contain spaces or a slash", true); return; }
+  if (!connection.value.trim()) { say("a new project needs a connection string", true); return; }
+
+  creating = false;
+  selected = name;
+
+  await run(() => api("/admin/api/projects", "POST", {
+    name,
+    enabled: enabledBox.checked,
+    sortOrder: Number(sort.value) || 0,
+    connectionString: connection.value.trim()
+  }));
 }
 
 function renderProject(p) {
