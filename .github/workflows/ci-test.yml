@@ -74,6 +74,21 @@ jobs:
             echo "no python on this runner, skipping"
           fi
 
+      # The panel is drawn entirely by JavaScript into an empty div, so one syntax error serves a
+      # blank white page while every .NET test still passes. This renders it in a real DOM and
+      # clicks its button, which is the only way to know the page is usable rather than served.
+      - name: Check the admin page renders
+        id: adminpage
+        shell: bash
+        run: |
+          set -o pipefail
+          if command -v node >/dev/null 2>&1; then
+            npm --prefix tools install --no-audit --no-fund --loglevel error
+            node tools/check-admin-page.mjs 2>&1 | tee adminpage.log
+          else
+            echo "no node on this runner, skipping"
+          fi
+
       - name: Restore
         id: restore
         shell: bash
@@ -131,7 +146,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          for log in dashboards.log restore.log build.log test.log publish.log; do
+          for log in dashboards.log adminpage.log restore.log build.log test.log publish.log; do
             if [ -f "$log" ]; then bash tools/ci-diagnostics.sh "$log"; fi
           done
 
@@ -140,7 +155,7 @@ jobs:
         shell: bash
         run: |
           failed=0
-          for outcome in "${{ steps.dashboards.outcome }}" "${{ steps.restore.outcome }}" "${{ steps.build.outcome }}" "${{ steps.test.outcome }}" "${{ steps.publish.outcome }}"; do
+          for outcome in "${{ steps.dashboards.outcome }}" "${{ steps.adminpage.outcome }}" "${{ steps.restore.outcome }}" "${{ steps.build.outcome }}" "${{ steps.test.outcome }}" "${{ steps.publish.outcome }}"; do
             echo "step outcome: $outcome"
             case "$outcome" in
               failure|cancelled) failed=1 ;;

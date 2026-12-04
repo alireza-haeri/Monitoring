@@ -92,6 +92,12 @@ const el = (tag, attrs, ...children) => {
   for (const [key, value] of Object.entries(attrs || {})) {
     if (key === "class") node.className = value;
     else if (key === "html") node.innerHTML = value;
+    // A function is a handler, not an attribute. setAttribute would stringify it and the browser
+    // would compile that text as the body of the handler - so "onclick: signIn" became a
+    // declaration that was never called, and "() => save()" became an expression that was
+    // evaluated and thrown away. Every button on the page would have looked right and done
+    // nothing at all.
+    else if (typeof value === "function") node[key] = value;
     else node.setAttribute(key, value);
   }
   for (const child of children.flat()) node.append(child && child.nodeType ? child : document.createTextNode(child ?? ""));
@@ -452,7 +458,7 @@ function renderActivity() {
     el("tr", {}, el("th", {}, "When (UTC)"), el("th", {}, "Who"), el("th", {}, "What"), el("th", {}, "Detail")),
     (state.audit || []).map(entry => el("tr", {},
       el("td", {}, (entry.atUtc || "").replace("T", " ").slice(0, 19)),
-      el("td", {}, entry.actor), el("td", {}, entry.action), el("td", {}, entry.detail || ""))));
+      el("td", {}, entry.actor), el("td", {}, entry.action), el("td", {}, entry.detail || "")))));
 }
 
 async function run(action) { try { await action(); await load(); say("saved"); } catch (error) { say(error.message, true); } }
