@@ -29,8 +29,10 @@ public static class AdminEndpoints
 
         var group = endpoints.MapGroup("/admin");
 
+        // One route, not two. A trailing slash is not significant to the router: "/admin/" and
+        // "/admin" normalise to the same pattern, so registering both makes every request match
+        // twice and ASP.NET Core answers AmbiguousMatchException instead of a page.
         group.MapGet("", ShowPage);
-        group.MapGet("/", ShowPage);
 
         group.MapPost("/api/login", Login);
         group.MapPost("/api/logout", Logout);
