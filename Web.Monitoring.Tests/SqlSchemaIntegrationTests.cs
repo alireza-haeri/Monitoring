@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -319,6 +320,83 @@ public sealed class SqlSchemaIntegrationTests : IAsyncLifetime
             StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Every statement the maintenance engine sends, executed.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Written after a real failure. Five of these - the batched deletes and the journal prune -
+    /// had been in the code since the storage engine was written and had never once run against a
+    /// SQL Server, because in a maintenance pass the jobs come before the purges and every earlier
+    /// host died before reaching a purge. The first host to get that far rejected them all with
+    /// error 156, and the pass failed at startup, every time.
+    /// </para>
+    /// <para>
+    /// Nothing short of a server could have caught it. The statements are valid text, they are in
+    /// the same file as the statements that work, and a grammar check cannot tell an idiom one
+    /// edition accepts from one it does not. So this runs them, against a database with nothing in
+    /// it, and asserts that none of them throws.
+    /// </para>
+    /// <para>
+    /// The summarising statements are not here on purpose: they need rows to summarise and they are
+    /// the ones a host has already proven by producing summary rows. These are the ones that had no
+    /// proof at all.
+    /// </para>
+    /// </remarks>
+    [Fact]
+    public async Task EveryMaintenanceStatementRunsAgainstASqlServer()
+    {
+        if (!Configured)
+        {
+            return;
+        }
+
+        await ExecuteAsync(MonitoringSchema.MaintenanceTablesSql);
+
+        var cutoff = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var window = cutoff.AddDays(-30);
+        const string matchesEverything = "1 = 1";
+
+        // Reads. Each one has to answer, not merely parse.
+        await QueryAsync(MaintenanceSql.OldestHealthSql, ("@Cutoff", cutoff));
+        await QueryAsync(MaintenanceSql.OldestMetricSql(matchesEverything), ("@Cutoff", cutoff));
+        await QueryAsync(MaintenanceSql.CountHealthRowsSql, ("@From", window), ("@To", cutoff));
+        await QueryAsync(MaintenanceSql.CountMetricRowsSql(matchesEverything), ("@From", window), ("@To", cutoff));
+
+        // The batched deletes - the five that had never run. Against an empty database they delete
+        // nothing, which is the point: what is being asserted is that they are accepted.
+        await ExecuteAsync(MaintenanceSql.DeleteHealthRawSql, ("@From", window), ("@To", cutoff), ("@Cutoff", cutoff));
+        await ExecuteAsync(MaintenanceSql.DeleteMetricRawSql(matchesEverything), ("@From", window), ("@To", cutoff), ("@Cutoff", cutoff));
+
+        await ExecuteAsync(
+            MaintenanceSql.PurgeHealthRollupsSql,
+            ("@BatchRows", 500), ("@BucketMinutes", 60), ("@ExpiresBefore", cutoff));
+        await ExecuteAsync(
+            MaintenanceSql.PurgeMetricRollupsSql(matchesEverything),
+            ("@BatchRows", 500), ("@BucketMinutes", 60), ("@ExpiresBefore", cutoff));
+
+        await ExecuteAsync(MaintenanceSql.EmergencyMetricSql, ("@BatchRows", 500), ("@Cutoff", cutoff));
+        await ExecuteAsync(MaintenanceSql.EmergencyHealthSql, ("@BatchRows", 500), ("@Cutoff", cutoff));
+        await ExecuteAsync(MaintenanceSql.PruneRunLogSql, ("@BatchRows", 500), ("@Cutoff", cutoff));
+
+        // And the journal write, which is the statement a pass depends on to say it happened.
+        await ExecuteAsync(MaintenanceSql.InsertRunSql, journalParameters(cutoff));
+    }
+
+    private static SqlParameter[] journalParameters(DateTime started) =>
+    [
+        new("@StartedAtUtc", SqlDbType.DateTime2) { Value = started },
+        new("@FinishedAtUtc", SqlDbType.DateTime2) { Value = started.AddSeconds(1) },
+        new("@Trigger", SqlDbType.NVarChar, 32) { Value = "startup" },
+        new("@Kind", SqlDbType.NVarChar, 32) { Value = "compaction" },
+        new("@Status", SqlDbType.NVarChar, 32) { Value = "completed" },
+        new("@RawDeleted", SqlDbType.BigInt) { Value = 0L },
+        new("@RollupsInserted", SqlDbType.BigInt) { Value = 0L },
+        new("@Spans", SqlDbType.Int) { Value = 0 },
+        new("@DurationMs", SqlDbType.BigInt) { Value = 0L },
+        new("@Message", SqlDbType.NVarChar, 1000) { Value = string.Empty }
+    ];
+
     // -----------------------------------------------------------------------
     // Plumbing.
     // -----------------------------------------------------------------------
@@ -347,23 +425,27 @@ public sealed class SqlSchemaIntegrationTests : IAsyncLifetime
         }
     }
 
-    private async Task ExecuteAsync(string sql)
+    private async Task ExecuteAsync(string sql, params (string Name, object Value)[] parameters)
     {
         await using var connection = await OpenAsync(_database);
         await using var command = new SqlCommand(sql, connection)
         {
             CommandTimeout = 240
         };
+
+        AddParameters(command, parameters);
         await command.ExecuteNonQueryAsync();
     }
 
-    private async Task<List<Dictionary<string, object?>>> QueryAsync(string sql)
+    private async Task<List<Dictionary<string, object?>>> QueryAsync(string sql, params (string Name, object Value)[] parameters)
     {
         await using var connection = await OpenAsync(_database);
         await using var command = new SqlCommand(sql, connection)
         {
             CommandTimeout = 240
         };
+
+        AddParameters(command, parameters);
 
         var rows = new List<Dictionary<string, object?>>();
         await using var reader = await command.ExecuteReaderAsync();
@@ -379,5 +461,18 @@ public sealed class SqlSchemaIntegrationTests : IAsyncLifetime
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// Adds the parameters a statement declares. Named and typed here rather than inferred, because
+    /// a statement that is handed a parameter it does not declare fails on the server with a message
+    /// about the parameter, not about the test.
+    /// </summary>
+    private static void AddParameters(SqlCommand command, (string Name, object Value)[] parameters)
+    {
+        foreach (var (name, value) in parameters)
+        {
+            command.Parameters.AddWithValue(name, value);
+        }
     }
 }

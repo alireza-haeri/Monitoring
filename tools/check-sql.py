@@ -97,9 +97,24 @@ RESERVED = {
 
 CONSTANT = re.compile(
     r'(?m)^(?P<indent>[ \t]*)(?:public|private|internal|protected)?[^\n=]*?\bstring\s+'
-    r'(?P<name>\w+)\s*=\s*"""(?P<body>.*?)"""',
+    r'(?P<name>\w+)\s*=\s*(?P<interp>\$*)"""(?P<body>.*?)"""',
     re.S,
 )
+
+# A method that returns SQL: `public static string X(int bucket) => $$"""..."""`. Ten of the
+# statements the monitor sends are built this way, and for as long as only constants were read,
+# all ten were invisible - a reserved word or a bad clause in any of them could not be found here,
+# and one of them reached a host.
+BUILDER = re.compile(
+    r'(?m)^(?P<indent>[ \t]*)(?:public|private|internal|protected)?[^\n(]*?\bstring\s+'
+    r'(?P<name>\w+)\s*\((?P<params>[^)]*)\)\s*=>\s*(?P<interp>\$*)"""(?P<body>.*?)"""',
+    re.S,
+)
+
+# An interpolated hole. Substituted with a value that is legal wherever a value is legal, so the
+# template can be parsed as if it had been built. Numbers for the numeric parameters and a
+# predicate for anything spliced in as text.
+HOLE = re.compile(r'{{\s*(\w+)\s*}}')
 
 
 def unindent(body: str) -> str:
@@ -138,8 +153,16 @@ def collect(paths: list[str]) -> tuple[list[dict], list[str]]:
             files.append(path)
     for path in files:
         text = io.open(path, encoding="utf-8").read()
-        for match in CONSTANT.finditer(text):
+        # Constants and builder methods are matched separately rather than in one pass: a builder
+        # has parameters to substitute and a constant does not, and telling them apart by looking
+        # at which groups matched is how a checker quietly stops checking something.
+        matches = [(m, None) for m in CONSTANT.finditer(text)]
+        matches += [(m, m.group("params")) for m in BUILDER.finditer(text)]
+
+        for match, parameters in matches:
             sql = unindent(match.group("body"))
+            if parameters is not None or "{{" in sql:
+                sql = instantiate(sql, parameters or "")
             entry = {
                 "path": path,
                 "name": match.group("name"),
@@ -154,14 +177,55 @@ def collect(paths: list[str]) -> tuple[list[dict], list[str]]:
     return found, skipped
 
 
+NUMERIC_TYPES = ("int", "long", "short", "byte", "decimal", "double", "float")
+
+# A hole that follows one of these is being spliced in as a predicate rather than as a name, and
+# the two need different stand-ins: `1 = 1` is a predicate, `Col` is not.
+PREDICATE_BEFORE = re.compile(r"(?:\bAND|\bOR|\bWHERE|\bON)\s+$", re.I)
+
+
+def instantiate(template: str, parameters: str) -> str:
+    """Replaces every interpolated hole with a value that is legal in its position.
+
+    A template is not SQL until it has been built, and a template with a hole in it is not worth
+    parsing - four of the most complicated statements in this codebase are built this way and were
+    set aside for as long as only whole constants were read.
+
+    The stand-in depends on the position. A parameter declared numeric gets a number; a hole after
+    AND/OR/WHERE/ON gets a predicate; anything else gets a column name, because that is what a
+    template splices a table or an ordering into. What none of this can check is a value that is
+    wrong for the data, and no text check can.
+    """
+    numeric: set[str] = set()
+    for part in parameters.split(","):
+        words = part.split()
+        if len(words) >= 2 and words[0] in NUMERIC_TYPES:
+            numeric.add(words[1])
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name in numeric:
+            return "42"
+        if PREDICATE_BEFORE.search(template[: match.start()]):
+            return "1 = 1"
+        return "Col"
+
+    return HOLE.sub(replace, template)
+
+
 STATEMENT = re.compile(
-    r"^(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|SET|IF|WITH|DECLARE|EXEC|EXECUTE|MERGE|PRINT|USE|BEGIN)\b",
+    r"^;?\s*(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|SET|IF|WITH|DECLARE|EXEC|EXECUTE|MERGE|PRINT|USE|BEGIN)\b",
     re.I,
 )
 
 
 def opens_with_a_statement(sql: str) -> bool:
-    """True when the first line of real code is the start of a SQL statement."""
+    """True when the first line of real code is the start of a SQL statement.
+
+    The leading semicolon is not optional: `;WITH` is how a common table expression is started when
+    the statement before it may not have been terminated, and four of the summarising statements
+    here are written that way.
+    """
     code, _ = strip_comments(sql, "tsql")
     for line in code.split("\n"):
         line = line.strip()

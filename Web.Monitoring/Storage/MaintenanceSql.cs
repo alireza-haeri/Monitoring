@@ -288,42 +288,34 @@ public static class MaintenanceSql
 
     /// <summary>Deletes metric rollups of one layer that have outlived it, in batches.</summary>
     public static string PurgeMetricRollupsSql(string nameFilter) =>
-        $$"""
-        DELETE TOP (@BatchRows) FROM dbo.MetricRollups
-        WHERE BucketMinutes = @BucketMinutes
-          AND BucketStartUtc < @ExpiresBefore
-          AND {{nameFilter}}
-        ORDER BY BucketStartUtc;
-        """;
+        BatchedDelete(
+            "dbo.MetricRollups",
+            "BucketMinutes = @BucketMinutes AND BucketStartUtc < @ExpiresBefore AND " + nameFilter,
+            "BucketStartUtc");
 
     /// <summary>Deletes health rollups of one layer that have outlived it, in batches.</summary>
-    public const string PurgeHealthRollupsSql = """
-        DELETE TOP (@BatchRows) FROM dbo.HealthRollups
-        WHERE BucketMinutes = @BucketMinutes
-          AND BucketStartUtc < @ExpiresBefore
-        ORDER BY BucketStartUtc;
-        """;
+    public static readonly string PurgeHealthRollupsSql = BatchedDelete(
+        "dbo.HealthRollups",
+        "BucketMinutes = @BucketMinutes AND BucketStartUtc < @ExpiresBefore",
+        "BucketStartUtc");
 
     /// <summary>The emergency purge: the oldest raw metric rows, however young the policy says they are.</summary>
-    public const string EmergencyMetricSql = """
-        DELETE TOP (@BatchRows) FROM dbo.MetricSamples
-        WHERE CollectedAtUtc < @Cutoff
-        ORDER BY CollectedAtUtc;
-        """;
+    public static readonly string EmergencyMetricSql = BatchedDelete(
+        "dbo.MetricSamples",
+        "CollectedAtUtc < @Cutoff",
+        "CollectedAtUtc");
 
     /// <summary>The emergency purge for health rows.</summary>
-    public const string EmergencyHealthSql = """
-        DELETE TOP (@BatchRows) FROM dbo.HealthChecks
-        WHERE CheckedAtUtc < @Cutoff
-        ORDER BY CheckedAtUtc;
-        """;
+    public static readonly string EmergencyHealthSql = BatchedDelete(
+        "dbo.HealthChecks",
+        "CheckedAtUtc < @Cutoff",
+        "CheckedAtUtc");
 
     /// <summary>Drops maintenance-journal entries older than the configured history, in batches.</summary>
-    public const string PruneRunLogSql = """
-        DELETE TOP (@BatchRows) FROM dbo.MaintenanceRuns
-        WHERE StartedAtUtc < @Cutoff
-        ORDER BY StartedAtUtc;
-        """;
+    public static readonly string PruneRunLogSql = BatchedDelete(
+        "dbo.MaintenanceRuns",
+        "StartedAtUtc < @Cutoff",
+        "StartedAtUtc");
 
     /// <summary>Records one pass in the maintenance journal.</summary>
     public const string InsertRunSql = """
@@ -346,6 +338,40 @@ public static class MaintenanceSql
         var escaped = fileName.Replace("'", "''");
         return $"DBCC SHRINKFILE (N'{escaped}');";
     }
+
+    /// <summary>
+    /// Builds a batched delete: at most <c>@BatchRows</c> rows matching a predicate, chosen oldest
+    /// first, by key.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// These five statements were written as <c>DELETE TOP (@BatchRows) ... ORDER BY</c> and were
+    /// rejected by the host's SQL Server with error 156, "Incorrect syntax near the keyword
+    /// 'ORDER'". Nothing caught it because nothing had ever run them: the maintenance jobs came
+    /// before the purges in a pass, and every earlier host failed before reaching a purge. The
+    /// keyset form below is the same work in a shape that does not depend on how a given edition or
+    /// compatibility level feels about <c>ORDER BY</c> inside a <c>DELETE</c>.
+    /// </para>
+    /// <para>
+    /// It is also exact where the old form was not. <c>DELETE TOP</c> deletes "up to N" in an order
+    /// the server is free to ignore, so a batch could pass over the oldest rows; the inner select
+    /// names the keys and the outer statement deletes precisely those.
+    /// </para>
+    /// <para>
+    /// Both halves carry the predicate. The inner one chooses which keys are oldest; the outer one
+    /// deletes those keys and nothing else, so a row that has become eligible between the two is
+    /// not swept up by a statement that counted rows before it existed.
+    /// </para>
+    /// </remarks>
+    private static string BatchedDelete(string table, string predicate, string oldestFirst) =>
+        $$"""
+        DELETE FROM {{table}}
+        WHERE {{predicate}}
+          AND Id IN (
+              SELECT TOP (@BatchRows) Id FROM {{table}}
+              WHERE {{predicate}}
+              ORDER BY {{oldestFirst}});
+        """;
 
     /// <summary>The anchor both this file and <see cref="BucketMath.EpochUtc"/> count buckets from.</summary>
     public const string EpochParameter = "@EpochUtc";
