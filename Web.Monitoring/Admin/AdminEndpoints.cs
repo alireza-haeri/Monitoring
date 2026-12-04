@@ -29,11 +29,11 @@ public static class AdminEndpoints
 
         var group = endpoints.MapGroup("/admin");
 
-        // One route, not two. A trailing slash is not significant to the router: "/admin/" and
-        // "/admin" normalise to the same pattern, so registering both makes every request match
-        // twice and ASP.NET Core answers AmbiguousMatchException instead of a page.
-        group.MapGet("", ShowPage);
-
+        // The page itself is not here. GET /admin is a Razor Page - Pages/Admin/Index.cshtml - and
+        // MapRazorPages routes it, which is the whole point of the split: this file is the API the
+        // page calls, and it answers JSON or nothing at all. A trailing slash is not significant to
+        // the router, so registering "/admin" here as well would make every request match twice and
+        // ASP.NET Core would answer AmbiguousMatchException instead of a page.
         group.MapPost("/api/login", Login);
         group.MapPost("/api/logout", Logout);
         group.MapGet("/api/state", GetState);
@@ -49,32 +49,7 @@ public static class AdminEndpoints
         return endpoints;
     }
 
-    // ---------------------------------------------------------------- page and sign-in
-
-    private static IResult ShowPage(
-        HttpContext context,
-        AdminAuthService auth,
-        IOptions<AdminOptions> options,
-        ConfigStore store,
-        ProjectRegistry registry)
-    {
-        var token = context.Request.Cookies[AdminAuthService.CookieName];
-
-        // Checked before it is combined with anything: an out parameter inside a short-circuit is
-        // one the compiler has to treat as possibly never written.
-        var sessionValid = auth.TryValidateSession(token, out var username, out _);
-        var signedIn = auth.Enabled && options.Value.Enabled && sessionValid && token is not null;
-
-        var html = AdminPage.Render(
-            enabled: options.Value.Enabled,
-            signedIn: signedIn,
-            username: signedIn ? username : string.Empty,
-            csrfToken: signedIn && token is not null ? auth.CsrfTokenFor(username, token!) : string.Empty,
-            configDatabasePath: store.Path,
-            usingConfigDatabase: registry.UsingConfigDatabase);
-
-        return Results.Content(html, "text/html; charset=utf-8");
-    }
+    // ---------------------------------------------------------------- sign-in
 
     private static async Task<IResult> Login(
         HttpContext context,

@@ -16,6 +16,13 @@ builder.Services.Configure<CompactionOptions>(builder.Configuration.GetSection(C
 builder.Services.Configure<RetentionOptions>(builder.Configuration.GetSection(RetentionOptions.SectionName));
 builder.Services.Configure<AdminOptions>(builder.Configuration.GetSection(AdminOptions.SectionName));
 
+// The console is a Razor Page like any other page of an ASP.NET Core application: a .cshtml file
+// the compiler checks, beside the endpoints that serve its data. It used to be a string literal in
+// C#, which meant no editor could highlight it and every change needed a rebuild of the monitor to
+// see it. One project still holds both - the page and the API - because splitting them across two
+// projects would mean two deployments of one thing.
+builder.Services.AddRazorPages();
+
 // The request timeout comes from configuration, so the client itself must not impose a second,
 // invisible one. It is read per call rather than at construction, for the same reason.
 builder.Services.AddHttpClient(ProbeHttpClient.ClientName, client => client.Timeout = Timeout.InfiniteTimeSpan);
@@ -67,6 +74,16 @@ var app = builder.Build();
 app.UseRequestSafety();
 
 HostResilience.RegisterCrashHandlers(app.Logger);
+
+// The console's stylesheet and script. They carry no secrets - everything they could show is
+// behind the session check on the page itself - so serving them from disk is right, and dotnet
+// publish copies wwwroot alongside the binaries, so a deployment still carries them.
+app.UseStaticFiles();
+
+// The page. /admin is rendered by Pages/Admin/Index.cshtml; the JSON that page calls is mapped
+// separately by MapAdminPanel, so the appearance and the data stay in different files and neither
+// has to know how the other is built.
+app.MapRazorPages();
 
 var registry = app.Services.GetRequiredService<ProjectRegistry>();
 var adminAuth = app.Services.GetRequiredService<AdminAuthService>();

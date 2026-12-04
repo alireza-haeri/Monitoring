@@ -1,0 +1,188 @@
+@page "/admin"
+@model IndexModel
+@{
+    Layout = "_AdminLayout";
+    ViewData["Title"] = "Monitoring";
+
+    var opening = IndexModel.Sections[0];
+
+    // Every expression below is computed here rather than written inside an attribute. A string
+    // literal inside an attribute value is the one place Razor's parser and the HTML parser argue
+    // about where the value ends, and losing that argument renders an empty attribute or a broken
+    // page - with no error at build time to say so.
+    var signedIn = Model.SignedIn ? "true" : "false";
+    var usingDatabase = Model.UsingConfigDatabase ? "true" : "false";
+    var plusPath = AdminIcons.Path("plus");
+    var outPath = AdminIcons.Path("out");
+    var alertPath = AdminIcons.Path("alert");
+    var markPath = "M3 12h4l2.5-6 4 12 2.5-6h5";
+}
+
+@*
+    Everything the script needs to know about this request travels in these five attributes. They
+    are HTML-escaped on the way out and decoded on the way in, which is why they are attributes and
+    not a block of JSON: a JSON blob written into a script element has to survive being inside raw
+    text, and an attribute needs no such care.
+*@
+<div id="console"
+     data-csrf="@Model.CsrfToken"
+     data-signed-in="@signedIn"
+     data-username="@Model.Username"
+     data-db-path="@Model.ConfigDatabasePath"
+     data-using-db="@usingDatabase">
+
+    @if (!Model.SignedIn)
+    {
+        <div class="auth">
+            <div class="auth-card">
+                <div class="brand">
+                    <span class="mark" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="@markPath" /></svg>
+                    </span>
+                    <div>
+                        <b>Monitoring</b>
+                        <span>admin console</span>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <p class="hint">
+                        @if (Model.Enabled)
+                        {
+                            <text>Sign in to change what this monitor watches, how long it keeps the history, and how much room it uses.</text>
+                        }
+                        else
+                        {
+                            <text>The admin panel is switched off in configuration.</text>
+                        }
+                    </p>
+
+                    <form id="sign-in" class="stack" novalidate>
+                        <label class="field">
+                            <span>Username</span>
+                            <input name="username" autocomplete="username" value="@Model.Username" required>
+                        </label>
+                        <label class="field">
+                            <span>Password</span>
+                            <input name="password" type="password" autocomplete="current-password" required>
+                        </label>
+                        <button class="btn btn-primary" type="submit">Sign in</button>
+                    </form>
+                </div>
+
+                @if (!Model.Enabled)
+                {
+                    <p class="auth-note">Set Monitoring:Admin:Enabled to turn it on.</p>
+                }
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="shell">
+            <aside class="side">
+                <div class="brand">
+                    <span class="mark" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="@markPath" /></svg>
+                    </span>
+                    <div>
+                        <b>Monitoring</b>
+                        <span>admin console</span>
+                    </div>
+                </div>
+
+                <nav>
+                    @foreach (var group in IndexModel.Sections.GroupBy(section => section.Group))
+                    {
+                        <div class="nav-group">
+                            <p>@group.Key</p>
+                            @foreach (var item in group)
+                            {
+                                var iconPath = AdminIcons.Path(item.Icon);
+                                var isCurrent = item.Key == opening.Key ? "true" : "false";
+
+                                <button class="nav-item"
+                                        type="button"
+                                        data-section="@item.Key"
+                                        data-title="@item.Title"
+                                        data-sub="@item.Subtitle"
+                                        aria-current="@isCurrent">
+                                    <span class="icon" aria-hidden="true">
+                                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="@iconPath" /></svg>
+                                    </span>
+                                    <span>@item.Label</span>
+                                </button>
+                            }
+                        </div>
+                    }
+
+                    @if (Model.Projects.Count > 0)
+                    {
+                        <div class="nav-group">
+                            <p>Watching</p>
+                            <select id="project-picker" aria-label="Project">
+                                @foreach (var project in Model.Projects)
+                                {
+                                    <option value="@project.Name">@project.Name · @project.Database</option>
+                                }
+                            </select>
+                            <button class="nav-item" type="button" id="new-project">
+                                <span class="icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="@plusPath" /></svg>
+                                </span>
+                                <span>New project</span>
+                            </button>
+                        </div>
+                    }
+                </nav>
+
+                <div class="side-foot">
+                    <div class="side-foot-row">
+                        <span class="tiny muted">@Model.Username</span>
+                        <button class="btn btn-ghost btn-sm" type="button" id="sign-out" title="Sign out" aria-label="Sign out">
+                            <span class="icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="@outPath" /></svg>
+                            </span>
+                        </button>
+                    </div>
+                </div>
+            </aside>
+
+            <main class="main">
+                <div class="wrap">
+                    <div class="top">
+                        <div id="page-head">
+                            <h1>@opening.Title</h1>
+                            <p class="sub">@opening.Subtitle</p>
+                        </div>
+                        <div class="top-right" id="status-pills"></div>
+                    </div>
+
+                    @if (!Model.UsingConfigDatabase)
+                    {
+                        <div class="banner banner-bad">
+                            <span class="icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="@alertPath" /></svg>
+                            </span>
+                            <div>
+                                <b>The configuration database is unavailable.</b>
+                                <div class="tiny muted">This page is read-only: nothing changed here will be remembered. @Model.ConfigDatabasePath</div>
+                            </div>
+                        </div>
+                    }
+
+                    @*
+                        One container, filled by the script. The sections are not drawn here because
+                        every one of them is a form over live data: how full a database is, what a
+                        probe last answered, what a retention rule says. Drawing them twice - once
+                        here and once after the fetch - is how a panel ends up showing a number that
+                        was true when the page loaded.
+                    *@
+                    <div id="view"></div>
+                </div>
+            </main>
+        </div>
+    }
+</div>
+
+<div id="message" class="toast" role="status" aria-live="polite"></div>

@@ -1,0 +1,26 @@
+@*
+    The document every admin page shares: the head, the stylesheet, and the one script that draws
+    the console. Nothing about who is signed in or what is being watched is decided here - the page
+    puts that on its own root element, and the script reads it from there.
+
+    The assets live in wwwroot rather than inside this file. They used to be a string literal in
+    C#, which meant no editor could highlight them, no build could check them, and every change
+    needed a recompile of the whole monitor to see it. dotnet publish copies wwwroot alongside the
+    binaries, so a deployment still carries them.
+*@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="color-scheme" content="dark light">
+    <title>@(ViewData["Title"] ?? "Monitoring")</title>
+    <link rel="stylesheet" href="/admin/admin.css">
+</head>
+<body>
+    @RenderBody()
+
+    <script src="/admin/admin.js" defer></script>
+</body>
+</html>

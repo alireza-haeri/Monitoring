@@ -1,7 +1,11 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Web.Monitoring.Admin;
+using Web.Monitoring.Configuration;
+using Web.Monitoring.Security;
 
 namespace Web.Monitoring.Tests;
 
@@ -16,9 +20,15 @@ namespace Web.Monitoring.Tests;
 /// happened on a real machine, after the panel had passed every test that existed.
 /// </para>
 /// <para>
-/// These tests start the real endpoint routing and make real requests. They do not assert that the
-/// handlers succeed - this host registers none of the panel's services - only that routing resolves
-/// a single endpoint, which is the part that can be wrong while everything else looks fine.
+/// These tests start the real endpoint routing and make real requests. They register the panel's
+/// own services so the Razor Page can be reached, and they assert that routing resolves a single
+/// endpoint and answers with something - which is the part that can be wrong while everything else
+/// looks fine.
+/// </para>
+/// <para>
+/// The page is a Razor Page and the data is an endpoint group, mapped from two different places,
+/// and that split is exactly where a duplicate route hides: <c>/admin</c> registered both here and
+/// by MapRazorPages would match twice.
 /// </para>
 /// </summary>
 public class AdminRouteTests : IAsyncLifetime
@@ -39,8 +49,46 @@ public class AdminRouteTests : IAsyncLifetime
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
 
+        // The page needs the services it is constructed from. A temporary configuration database
+        // that is never opened: the page reads a path and a project list, and neither requires the
+        // file to exist.
+        var databasePath = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(),
+            "monitoring-admin-route-tests-" + Guid.NewGuid().ToString("N") + ".db");
+
+        // Defaults for every options class the page's dependencies take. None of them is read for
+        // anything this test asserts, but a missing IOptions<T> would stop the page from being
+        // constructed and turn a routing test into an exception test.
+        builder.Services.AddOptions();
+        builder.Services.Configure<MonitoringOptions>(_ => { });
+        builder.Services.Configure<StorageOptions>(_ => { });
+        builder.Services.Configure<CapacityOptions>(_ => { });
+        builder.Services.Configure<CompactionOptions>(_ => { });
+        builder.Services.Configure<RetentionOptions>(_ => { });
+        builder.Services.Configure<AdminOptions>(_ => { });
+
+        builder.Services.AddSingleton(sp => new ConfigStore(
+            databasePath,
+            sp.GetRequiredService<ILogger<ConfigStore>>()));
+
+        builder.Services.AddSingleton(sp => new ProjectRegistry(
+            sp.GetRequiredService<ConfigStore>(),
+            sp.GetRequiredService<IOptions<MonitoringOptions>>(),
+            sp.GetRequiredService<IOptions<StorageOptions>>(),
+            sp.GetRequiredService<IOptions<CapacityOptions>>(),
+            sp.GetRequiredService<IOptions<CompactionOptions>>(),
+            sp.GetRequiredService<IOptions<RetentionOptions>>(),
+            sp.GetRequiredService<ILogger<ProjectRegistry>>()));
+
+        builder.Services.AddSingleton<AdminAuthService>();
+        builder.Services.AddRazorPages();
+
         _app = builder.Build();
+
+        // The page and its data are mapped separately, which is the arrangement these tests exist
+        // to check: one of them answering /admin twice is the failure that took the panel down.
         _app.MapAdminPanel();
+        _app.MapRazorPages();
 
         await _app.StartAsync();
 
