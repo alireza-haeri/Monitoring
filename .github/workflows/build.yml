@@ -1,11 +1,16 @@
 name: build
 
-on:
-  push:
-    branches: ["**"]
-  pull_request:
-  workflow_dispatch:
-
+# Two amounts of the same check, so that working on a branch does not cost a full run every
+# time and the final verification is still a full run.
+#
+#   push            quick  - one runner, the whole suite, no publish step
+#   dispatch full         both runners, the whole suite, plus the publish step
+#   dispatch filter       one runner, only the tests matching the filter
+#
+# The suite itself runs in under a second; what a run costs is the runner, the restore, the
+# build and the publish. So the quick run drops the second operating system and the publish,
+# which is where the minutes actually are, and keeps every test.
+#
 # A pushed commit cancels the run of the commit it replaces: a branch being worked on does
 # not need forty queued runs to say the same thing forty times.
 concurrency:
@@ -15,128 +20,45 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  DOTNET_NOLOGO: true
-  DOTNET_CLI_TELEMETRY_OPTOUT: true
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      filter:
+        description: 'Only run tests matching this, e.g. FullyQualifiedName~AdminRouteTests. Blank runs the whole suite.'
+        required: false
+        default: ''
+      full:
+        description: 'Full run: both operating systems and the publish step.'
+        type: boolean
+        default: false
 
 jobs:
-  build-and-test:
-    name: build and test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  # What every push gets. The whole suite, on one runner, without the publish step.
+  quick:
+    if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true') }}
+    uses: ./.github/workflows/ci-test.yml
+    with:
+      os: ubuntu-latest
+      filter: ${{ github.event.inputs.filter }}
+      publish: false
+      label: quick
 
+  # The run that says "this is verified". It is what a push to main gets, and what a manual
+  # dispatch asks for - not what every intermediate commit on a branch pays for.
+  full:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.full == 'true' || github.ref == 'refs/heads/main' }}
     strategy:
       fail-fast: false
       matrix:
         # The monitor is deployed on Windows, but every line of it is portable and the
         # retention arithmetic is the part worth checking on a second runtime.
         os: [ubuntu-latest, windows-latest]
-
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@v4
-
-      - name: Install the .NET SDK
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: "8.0.x"
-
-      - name: Show the SDK
-        run: dotnet --info
-
-      # A nicety, not the real check: it catches an unbalanced hand edit before the compiler
-      # has to. Skipped where no Python is installed.
-      - name: Check that delimiters balance
-        continue-on-error: true
-        shell: bash
-        run: |
-          if command -v python3 >/dev/null 2>&1; then python3 tools/check-delimiters.py;
-          elif command -v python >/dev/null 2>&1; then python tools/check-delimiters.py;
-          else echo "no python on this runner, skipping"; fi
-
-      # A dashboard with a mistake in it does not fail to load - it draws an empty panel, which
-      # looks exactly like a system with nothing to report. So the JSON is checked here, on every
-      # push, on both runners, rather than discovered while watching a blank chart.
-      - name: Verify the Grafana dashboards
-        id: dashboards
-        shell: bash
-        run: |
-          set -o pipefail
-          if command -v python3 >/dev/null 2>&1; then
-            python3 grafana/tools/verify-dashboards.py 2>&1 | tee dashboards.log
-          elif command -v python >/dev/null 2>&1; then
-            python grafana/tools/verify-dashboards.py 2>&1 | tee dashboards.log
-          else
-            echo "no python on this runner, skipping"
-          fi
-
-      - name: Restore
-        id: restore
-        shell: bash
-        run: |
-          set -o pipefail
-          dotnet restore Web.Monitoring.Tests/Web.Monitoring.Tests.csproj 2>&1 | tee restore.log
-
-      # Build and test are allowed to fail so that the diagnostics step below still runs and
-      # every log is collected; the gate at the end is what fails the job.
-      - name: Build
-        id: build
-        if: steps.restore.outcome == 'success'
-        shell: bash
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          dotnet build Web.Monitoring.Tests/Web.Monitoring.Tests.csproj -c Release --no-restore 2>&1 | tee build.log
-
-      - name: Test
-        id: test
-        if: steps.build.outcome == 'success'
-        shell: bash
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          dotnet test Web.Monitoring.Tests/Web.Monitoring.Tests.csproj -c Release --no-build --logger "trx;LogFileName=results.trx" --results-directory TestResults 2>&1 | tee test.log
-
-      # Framework-dependent, win-x64: this is the folder that gets copied onto the host.
-      # Published in CI so a broken publish is caught here rather than on the server.
-      - name: Publish the deployment output
-        id: publish
-        if: steps.build.outcome == 'success'
-        shell: bash
-        run: |
-          set -o pipefail
-          dotnet publish Web.Monitoring/Web.Monitoring.csproj -c Release -r win-x64 --self-contained false --nologo 2>&1 | tee publish.log
-
-      # The runner's log lives on a host that is not always reachable from where the branch
-      # is worked on; annotations are part of the check run and always are. This step turns
-      # the logs above into annotations, so a failure is readable from the API as well.
-      - name: Report diagnostics
-        if: always()
-        shell: bash
-        run: |
-          for log in dashboards.log restore.log build.log test.log publish.log; do
-            if [ -f "$log" ]; then bash tools/ci-diagnostics.sh "$log"; fi
-          done
-
-      - name: Gate
-        if: always()
-        shell: bash
-        run: |
-          failed=0
-          for outcome in "${{ steps.dashboards.outcome }}" "${{ steps.restore.outcome }}" "${{ steps.build.outcome }}" "${{ steps.test.outcome }}" "${{ steps.publish.outcome }}"; do
-            echo "step outcome: $outcome"
-            case "$outcome" in
-              failure|cancelled) failed=1 ;;
-            esac
-          done
-          exit "$failed"
-
-      - name: Upload the test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-results-${{ matrix.os }}
-          path: |
-            TestResults/**/*.trx
-            *.log
-          if-no-files-found: ignore
-          retention-days: 14
+    uses: ./.github/workflows/ci-test.yml
+    with:
+      os: ${{ matrix.os }}
+      filter: ''
+      publish: true
+      label: full
