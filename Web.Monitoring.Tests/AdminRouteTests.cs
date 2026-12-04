@@ -87,14 +87,26 @@ public class AdminRouteTests : IAsyncLifetime
         // it starts. Without this the tests would fail before a single request was made.
         builder.Services.AddAuthorization();
 
-        _app = builder.Build();
+        try
+        {
+            _app = builder.Build();
 
-        // The page and its data are mapped separately, which is the arrangement these tests exist
-        // to check: one of them answering /admin twice is the failure that took the panel down.
-        _app.MapAdminPanel();
-        _app.MapRazorPages();
+            // The page and its data are mapped separately, which is the arrangement these tests
+            // exist to check: one of them answering /admin twice is the failure that took the
+            // panel down.
+            _app.MapAdminPanel();
+            _app.MapRazorPages();
 
-        await _app.StartAsync();
+            await _app.StartAsync();
+        }
+        catch (Exception exception)
+        {
+            // A host that will not start is the failure these tests cannot answer anything about,
+            // and the reason for it is reported as a wall of frames in which the one line that
+            // names the missing service is the line that gets cut. Saying it here turns that into
+            // a sentence a person can act on.
+            throw new InvalidOperationException(DescribeStartupFailure(exception), exception);
+        }
 
         _client = new HttpClient
         {
@@ -122,6 +134,33 @@ public class AdminRouteTests : IAsyncLifetime
         {
             await disposable.DisposeAsync();
         }
+    }
+
+    /// <summary>
+    /// Every reason the host gave for refusing to start, innermost last, on one line each.
+    /// <para>
+    /// A dependency-injection failure arrives wrapped: the host reports that it could not start,
+    /// the container reports which service it could not build, and the line that names the
+    /// missing service is the one that gets cut when the runner trims the report. Flattening the
+    /// chain here keeps the useful half.
+    /// </para>
+    /// </summary>
+    private static string DescribeStartupFailure(Exception exception)
+    {
+        var reasons = new List<string>();
+
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            reasons.Add(current.GetType().Name + ": " + current.Message);
+
+            // A cycle in the inner-exception chain would otherwise spin here forever.
+            if (reasons.Count >= 6)
+            {
+                break;
+            }
+        }
+
+        return "The panel's host did not start. " + string.Join(" | ", reasons);
     }
 
     /// <summary>
