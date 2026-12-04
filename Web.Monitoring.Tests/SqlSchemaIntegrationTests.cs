@@ -1,0 +1,254 @@
+using Microsoft.Data.SqlClient;
+
+namespace Web.Monitoring.Tests;
+
+/// <summary>
+/// Runs the monitor's SQL against a real SQL Server.
+/// <para>
+/// Everything else that checks the schema compares it against itself: a column list read from the
+/// same text as the query that uses it, a reserved-word list applied to a string. That catches
+/// spelling. It does not catch the two failures that actually reached a host - a batch that will
+/// not parse, and a job that queries a table nobody created, which SQL Server reports as
+/// "Invalid object name" and which reads like a broken deployment rather than a missing CREATE.
+/// Only a server can tell the difference.
+/// </para>
+/// <para>
+/// It needs a server, and the test suite does not get to require one - a developer cloning this
+/// repository should be able to run <c>dotnet test</c> and have it pass. So the server address
+/// comes from the <c>MONITORING_TEST_SQLSERVER</c> environment variable, and with no variable set
+/// every test here does nothing at all. That is a real gap in local coverage and it is written
+/// down rather than hidden: <c>quick</c> in CI sets the variable, so these run there.
+/// </para>
+/// <para>
+/// The variable holds a connection string to a <i>server</i>, not a database. Each run creates a
+/// database of its own and drops it afterwards, so nothing is shared between runs and a leftover
+/// from a crashed run is harmless.
+/// </para>
+/// </summary>
+public sealed class SqlSchemaIntegrationTests : IAsyncLifetime
+{
+    private const string ServerVariable = "MONITORING_TEST_SQLSERVER";
+
+    private string _server = string.Empty;
+    private string _database = string.Empty;
+
+    /// <summary>False when no server is configured, which is the normal case on a laptop.</summary>
+    private bool Configured => !string.IsNullOrWhiteSpace(_server);
+
+    public async Task InitializeAsync()
+    {
+        _server = Environment.GetEnvironmentVariable(ServerVariable) ?? string.Empty;
+        if (!Configured)
+        {
+            return;
+        }
+
+        // A name of our own, so two runs on one server cannot see each other's tables.
+        _database = $"monitoring_schema_{Guid.NewGuid():N}";
+
+        await using var connection = await OpenAsync("master");
+        await using var command = new SqlCommand($"CREATE DATABASE [{_database}]", connection)
+        {
+            // A cold SQL Server container takes its time to accept the first DDL.
+            CommandTimeout = 240
+        };
+        await command.ExecuteNonQueryAsync();
+    }
+
+    public async Task DisposeAsync()
+    {
+        if (!Configured)
+        {
+            return;
+        }
+
+        try
+        {
+            await using var connection = await OpenAsync("master");
+
+            // Alone on the database first: a connection left open by the run being torn down
+            // otherwise holds it and the drop fails, which fails the test for the wrong reason.
+            await using var alone = new SqlCommand($"ALTER DATABASE [{_database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE", connection)
+            {
+                CommandTimeout = 120
+            };
+            await alone.ExecuteNonQueryAsync();
+
+            await using var drop = new SqlCommand($"DROP DATABASE [{_database}]", connection)
+            {
+                CommandTimeout = 240
+            };
+            await drop.ExecuteNonQueryAsync();
+        }
+        catch (SqlException)
+        {
+            // Teardown must not turn a passing run into a failing one. A database left behind is
+            // untidy; a red suite over cleanup is a suite people start ignoring.
+        }
+    }
+
+    /// <summary>
+    /// The batch that creates everything. Run twice: the second run is the one that matters,
+    /// because the schema is created lazily by whichever job notices it is missing, so on a real
+    /// host this statement runs many times against a database that already has the tables.
+    /// </summary>
+    [Fact]
+    public async Task TheSchemaBatchRunsAgainstASqlServerAndRunningItAgainChangesNothing()
+    {
+        if (!Configured)
+        {
+            return;
+        }
+
+        await ExecuteAsync(MonitoringSchema.MaintenanceTablesSql);
+        await ExecuteAsync(MonitoringSchema.MaintenanceTablesSql);
+    }
+
+    /// <summary>
+    /// The five tables the maintenance jobs need, present after one run. Counted rather than
+    /// listed, so adding a table means deciding whether it belongs to the schema.
+    /// </summary>
+    [Fact]
+    public async Task EveryTableTheJobsNeedIsThereAfterOneRun()
+    {
+        if (!Configured)
+        {
+            return;
+        }
+
+        await ExecuteAsync(MonitoringSchema.MaintenanceTablesSql);
+
+        var rows = await QueryAsync(
+            "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = 'dbo' ORDER BY TABLE_NAME");
+
+        var actual = rows.Select(row => Convert.ToString(row["TABLE_NAME"], System.Globalization.CultureInfo.InvariantCulture))
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToArray();
+
+        Assert.Equal(
+            new[] { "HealthChecks", "HealthRollups", "MaintenanceRuns", "MetricRollups", "MetricSamples" },
+            actual);
+    }
+
+    /// <summary>
+    /// The two columns that have to be bracketed exist under the names the inserts use.
+    /// <para>
+    /// This is the assertion that would have caught the reserved word without anyone reading the
+    /// DDL: an unquoted <c>Trigger</c> fails the whole batch, so the table is absent, so the column
+    /// is absent. It also catches the quieter version of the same mistake - a column created but
+    /// named something the insert does not send.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public async Task TheColumnsTheInsertsSendExistUnderThoseNames()
+    {
+        if (!Configured)
+        {
+            return;
+        }
+
+        await ExecuteAsync(MonitoringSchema.MaintenanceTablesSql);
+
+        var rows = await QueryAsync(
+            "SELECT TABLE_NAME, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS " +
+            "WHERE TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'MaintenanceRuns' ORDER BY ORDINAL_POSITION");
+
+        var columns = rows
+            .Select(row => Convert.ToString(row["COLUMN_NAME"], System.Globalization.CultureInfo.InvariantCulture))
+            .ToArray();
+
+        Assert.Contains("Trigger", columns);
+        Assert.Contains("Message", columns);
+
+        // And the ones the journal records a pass with.
+        Assert.Contains("StartedAtUtc", columns);
+        Assert.Contains("RawDeleted", columns);
+        Assert.Contains("RollupsInserted", columns);
+    }
+
+    /// <summary>
+    /// The capacity measurement, which is what a host reports as "the database could not be
+    /// measured" whenever the schema batch above fails. Read-only catalog views, so it runs against
+    /// a database that holds nothing at all - which is the state a first run is in.
+    /// </summary>
+    [Fact]
+    public async Task TheCapacityQueriesRunAgainstADatabaseThatHoldsNothing()
+    {
+        if (!Configured)
+        {
+            return;
+        }
+
+        var capacity = await QueryAsync(MonitoringSchema.CapacitySql);
+        var single = Assert.Single(capacity);
+
+        Assert.NotNull(single["database_name"]);
+        Assert.NotNull(single["data_file_mb"]);
+        Assert.NotNull(single["used_mb"]);
+
+        var files = await QueryAsync(MonitoringSchema.DataFileNamesSql);
+        Assert.NotEmpty(files);
+    }
+
+    // -----------------------------------------------------------------------
+    // Plumbing.
+    // -----------------------------------------------------------------------
+
+    private async Task<SqlConnection> OpenAsync(string database)
+    {
+        var builder = new SqlConnectionStringBuilder(_server)
+        {
+            InitialCatalog = database,
+
+            // The certificates a development container ships with are not the ones a client trusts,
+            // and encryption is on by default in the driver the product uses.
+            TrustServerCertificate = true
+        };
+
+        var connection = new SqlConnection(builder.ConnectionString);
+        try
+        {
+            await connection.OpenAsync();
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    private async Task ExecuteAsync(string sql)
+    {
+        await using var connection = await OpenAsync(_database);
+        await using var command = new SqlCommand(sql, connection)
+        {
+            CommandTimeout = 240
+        };
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private async Task<List<Dictionary<string, object?>>> QueryAsync(string sql)
+    {
+        await using var connection = await OpenAsync(_database);
+        await using var command = new SqlCommand(sql, connection)
+        {
+            CommandTimeout = 240
+        };
+
+        var rows = new List<Dictionary<string, object?>>();
+        await using var reader = await command.ExecuteReaderAsync();
+        while (await reader.ReadAsync())
+        {
+            var row = new Dictionary<string, object?>(StringComparer.Ordinal);
+            for (var index = 0; index < reader.FieldCount; index++)
+            {
+                row[reader.GetName(index)] = reader.IsDBNull(index) ? null : reader.GetValue(index);
+            }
+
+            rows.Add(row);
+        }
+
+        return rows;
+    }
+}

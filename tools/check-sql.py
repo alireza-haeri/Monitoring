@@ -118,8 +118,18 @@ def dialect_for(path: str) -> str:
     return "sqlite" if "ConfigStore" in os.path.basename(path) else "tsql"
 
 
-def collect(paths: list[str]) -> list[dict]:
+def collect(paths: list[str]) -> tuple[list[dict], list[str]]:
+    """The SQL constants under these paths, and the raw strings that are not SQL.
+
+    A raw string literal in C# is also how test data is written, and the test project holds
+    Prometheus exposition text that happens to be assigned to a variable named after its type.
+    Reading that as SQL is not wrong exactly - it parses, it has no comments, it names no tables -
+    but it is noise that hides the constants that matter, so anything that does not open with a
+    statement is set aside. Set aside and *counted*, not silently dropped: a rule that quietly
+    stops applying is how a checker rots.
+    """
     found: list[dict] = []
+    skipped: list[str] = []
     files: list[str] = []
     for path in paths:
         if os.path.isdir(path):
@@ -129,16 +139,35 @@ def collect(paths: list[str]) -> list[dict]:
     for path in files:
         text = io.open(path, encoding="utf-8").read()
         for match in CONSTANT.finditer(text):
-            found.append(
-                {
-                    "path": path,
-                    "name": match.group("name"),
-                    "sql": unindent(match.group("body")),
-                    "line": text[: match.start()].count("\n") + 1,
-                    "dialect": dialect_for(path),
-                }
-            )
-    return found
+            sql = unindent(match.group("body"))
+            entry = {
+                "path": path,
+                "name": match.group("name"),
+                "sql": sql,
+                "line": text[: match.start()].count("\n") + 1,
+                "dialect": dialect_for(path),
+            }
+            if opens_with_a_statement(sql):
+                found.append(entry)
+            else:
+                skipped.append(f"{path} ({entry['name']})")
+    return found, skipped
+
+
+STATEMENT = re.compile(
+    r"^(SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|SET|IF|WITH|DECLARE|EXEC|EXECUTE|MERGE|PRINT|USE|BEGIN)\b",
+    re.I,
+)
+
+
+def opens_with_a_statement(sql: str) -> bool:
+    """True when the first line of real code is the start of a SQL statement."""
+    code, _ = strip_comments(sql, "tsql")
+    for line in code.split("\n"):
+        line = line.strip()
+        if line:
+            return bool(STATEMENT.match(line))
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -373,7 +402,7 @@ def parse_with_sqlglot(constants: list[dict], report: Report) -> int:
 
 def main(argv: list[str]) -> int:
     paths = argv[1:] or ["Web.Monitoring"]
-    constants = collect(paths)
+    constants, skipped = collect(paths)
     if not constants:
         print(f"check-sql: no SQL constants found under {', '.join(paths)}")
         return 1
@@ -386,7 +415,8 @@ def main(argv: list[str]) -> int:
 
     if report.ok:
         note = f", {parsed} parsed by sqlglot" if parsed else ", sqlglot not installed - structural rules only"
-        print(f"check-sql: {len(constants)} SQL constants clean{note}")
+        aside = f" ({len(skipped)} raw strings set aside as not SQL)" if skipped else ""
+        print(f"check-sql: {len(constants)} SQL constants clean{note}{aside}")
         return 0
 
     for where, line, rule, message in report.findings:
