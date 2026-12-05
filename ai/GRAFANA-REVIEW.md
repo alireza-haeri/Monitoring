@@ -289,35 +289,38 @@ full (windows-latest)         success   Passed! Failed: 0, Passed: 502, Total: 5
 
 ---
 
-## ۱۰. چیزی که تأیید نشده باقی می‌ماند
+## ۱۰. یافته‌ی پس از اجرا روی گرافانای زنده (دور دوم اصلاحات)
+
+پس از import فایل روی گرافانای واقعی (بازه‌ی پیش‌فرض `Last 24 hours`)، چهار نکته مستقیم از داده‌ی زنده دیده شد:
+
+1. **`panel-14/15/16` (`p50`, `p95`, `p99`) خالی بودند و `panel-17` (`Average`) مقدار `15.771 ms` داشت.**
+   دلیل: `miqat_http_request_duration_seconds_bucket` با قانون پیش‌فرض `*` مچ می‌شود (`RawRetentionMinutes = 1440` یعنی دقیقاً ۲۴ ساعت). تا عمر داده از ۲۴ ساعت نگذرد compaction چیزی را به `MetricRollups` نمی‌برد؛ پس روی بازه‌ی `Last 24 hours` هنوز صفر سطر برای این متریک در `MetricRollups` بود و کل ۲۴ ساعت در `MetricSamples` قرار داشت. همین نقص با شدت کمتر در بخش Database هم بود (`*_db_*` شش ساعت خام نگه می‌دارد و بنابراین ۶ ساعت زنده‌ی اخیر وارد `MetricRollups` نشده بود).
+   **راه‌حل:** هر ۱۱ پنلِ rollup‌شده + `panel-17` (`Average response time`) + annotationِ `API restarts` دو-لایه شدند:
+   - `dbo.MetricRollups` برای `BucketStartUtc < MIN(MetricSamples.CollectedAtUtc)` (ساعاتِ خلاصه‌شده و حذف‌شده)، `UNION ALL`
+   - `dbo.MetricSamples` برای ادامه‌ی زنده که هنوز rollup نشده است.
+   چون `CompactionEngine` بلافاصله پس از commit هر span آن را از `MetricSamples` پاک می‌کند، `MIN(CollectedAtUtc)` یک Index Seek روی `IX_MetricSamples_MetricName` است و دو لایه بدون همپوشانی و بدون گپ به هم می‌رسند. روی بازه‌ی ۲۴ ساعته، ۶ ساعته و ۷ روزه هر دو پاسخ دقیق می‌دهند.
+2. **نام targetهای health تغییر کرده است (`Web.Api` → `api`, `app`, `landing`).**
+   `current` متغیر `target` به `"api"` تغییر یافت و کوئری dropdown به ۷ روز اخیر محدود شد (`CheckedAtUtc > DATEADD(day, -7, SYSUTCDATETIME())`) تا targetهای بازنشسته لیست را شلوغ نکنند.
+3. **`panel-25` (`Deadlocks (range)`) به جای `0` جای خالی نشان می‌داد** وقتی ددلاکی نبود — `ISNULL(..., 0)` اضافه شد.
+4. **ناهنجاری کشف‌شده در داده‌ی زنده‌ی Miqat API (بیرون از داشبورد):**
+   در `Response time per minute by route` بیش از ۶۰ سریِ تک‌تک برای درخواست‌های `OPTIONS` با GUID و تاریخ واقعی ثبت شده بود (مثل `OPTIONS /api/v1/evaluation-criteria/{guid}`) در حالی که `GET/POST/PUT/DELETE` از route template تمیز استفاده می‌کردند، و `GET /favicon.ico` با خطای ۱۰۰٪ قله‌ی خطای دقیقه‌ای را به ۵۰٪ می‌رساند. این مورد به `TODO.md` (بند `J6`) اضافه شد تا در کد خود Miqat API رفع شود.
+
+---
+
+## ۱۱. چیزی که تأیید نشده باقی می‌ماند
 
 اینها را **نتوانستم** در این محیط راستی‌آزمایی کنم و نباید وانمود کنم شده:
 
-1. **هیچ‌کدام از کوئری‌ها روی SQL Server واقعی اجرا نشده‌اند.** درستی‌شان از تحلیل متن و
-   از schema استخراج‌شده از `MonitoringSchema.cs` می‌آید، نه از اجرا. معیار پذیرشِ
-   `EveryMaintenanceStatementRunsAgainstASqlServer` برای SQLِ موتور نگهداشت برقرار است،
-   ولی برای SQLِ داشبورد هنوز چهره‌ای ندارد.
-2. **`TRY_CAST('+Inf' AS FLOAT)` روی سرور شما.** کل منطق `total` در هر چهار پنل صدک به این
-   وابسته بود (حالا دیگر نه)، ولی دانستنِ پاسخش برای هر کوئری دیگری که با `+Inf` کار می‌کند
-   مهم است. یک `SELECT TRY_CAST('+Inf' AS FLOAT)` در SSMS کافی است.
-3. **آیا `MetricRollups` واقعاً سطر `BucketMinutes = 60` برای این متریک‌ها دارد؟** قواعد
-   پیش‌فرض بله را وعده می‌دهند، ولی اگر job خلاصه‌سازی هنوز کامل اجرا نشده باشد، پنل‌های
-   منتقل‌شده خالی‌اند. بررسی‌اش:
-   ```sql
-   SELECT MetricName, BucketMinutes, COUNT(*) AS rows_, MIN(BucketStartUtc) AS oldest
-   FROM dbo.MetricRollups
-   GROUP BY MetricName, BucketMinutes
-   ORDER BY MetricName, BucketMinutes;
-   ```
-4. **`autoRefresh: 1m` دست‌نخورده ماند.** ۵۵ کوئری در دقیقه روی دیتابیس زنده‌ی شماست.
+1. **کوئری‌های دو-لایه‌ی جدید هنوز روی SQL Server واقعی اجرا نشده‌اند.** نحو T-SQL هر ۵۸ کوئری، annotation و متغیر با `sqlglot (read='tsql')` بررسی شد و منطق هر الگوی دو-لایه روی داده‌ی ساعتی/دقیقه‌ای شبیه‌سازی شد، اما اجرای واقعی روی SQL Server فقط پس از import مجدد روی گرافانای کاربر قطعی می‌شود.
+2. **`autoRefresh: 1m` دست‌نخورده ماند.** ۵۵ کوئری در دقیقه روی دیتابیس زنده‌ی شماست.
    کاهشش به `5m` یک تصمیم درباره‌ی بار سرور شماست، نه درباره‌ی صحت داشبورد.
-5. **uid دیتاسورس `cg5k36rlzrvnke` هنوز تحت‌اللفظی است** در هر ۵۵ کوئری. افزودن یک
+3. **uid دیتاسورس `cg5k36rlzrvnke` هنوز تحت‌اللفظی است** در هر ۵۵ کوئری. افزودن یک
    متغیر datasource به یک export v2 کاری است که در این محیط نمی‌توانم شکلش را تأیید کنم،
    پس به هشدار تبدیل شد نه خطا.
 
 ---
 
-## ۱۱. فایل‌ها
+## ۱۲. فایل‌ها
 
 | مسیر | نقش |
 |---|---|

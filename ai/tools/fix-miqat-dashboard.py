@@ -11,16 +11,23 @@ rows on a schedule:
     everything else                      raw 24 hours,  rollup 60 min for 30 days
 
 A panel asking for two days of a metric kept for one hour is not slow, it is wrong: the
-chart draws whatever happened to survive, and the survivor set shrinks every hour. So the
-panels that need more history than their metric keeps raw are moved to dbo.MetricRollups,
-which is indexed for exactly this (MetricName, BucketStartUtc) and (BucketStartUtc,
-BucketMinutes), and the default range comes down to the window the raw layer actually
-covers.
+chart draws whatever happened to survive, and the survivor set shrinks every hour.
 
-dbo.MetricRollups stores, per (bucket, metric, labels), the first and last sample of the
-bucket. For a counter that pair is the growth the raw panels compute with LAG, so the rollup
-layer has already done the differencing - which is why the migrated queries are shorter than
-the ones they replace and carry no window function at all.
+At the same time, reading dbo.MetricRollups *alone* fails in the opposite direction on a
+24-hour window: compaction only moves rows into dbo.MetricRollups once they outlive their
+raw retention, so for a metric kept raw for 24 hours (such as HTTP request latency) there
+are zero rollup rows inside the last 24 hours, and for a *_db_* metric the most recent six
+hours have not been rolled up yet.
+
+The durable queries here therefore combine both layers cleanly without overlap:
+
+    - dbo.MetricRollups for BucketStartUtc < MIN(MetricSamples.CollectedAtUtc)
+      (the summarised history that has already aged out of raw), UNION ALL
+    - dbo.MetricSamples for everything since (the live tail that has not yet been rolled up).
+
+CompactionEngine deletes each raw span immediately after committing its rollups, so
+MIN(CollectedAtUtc) is an index-seek boundary (IX_MetricSamples_MetricName) that picks up
+right where the rollup layer ends, whether the viewer selects 1 hour, 24 hours, or 7 days.
 
 Run:  python3 ai/tools/fix-miqat-dashboard.py <input.json> <output.json>
 """
@@ -36,7 +43,13 @@ ROLLUP_BUCKET = 60
 # --------------------------------------------------------------------------- SQL fragments
 
 def percentile_sql(metric: str, quantile: str, why: str) -> str:
-    """A percentile read from one hour of rollups.
+    """A percentile over both the rollup history and the live raw tail.
+
+    Reading dbo.MetricRollups alone leaves catch-all (24h raw) percentiles empty on the
+    default Last 24 hours window because nothing in the window is old enough to have been
+    rolled up yet. Reading dbo.MetricSamples alone loses everything older than raw retention
+    on multi-day windows. Splitting at MIN(MetricSamples.CollectedAtUtc) avoids double
+    counting while answering accurately over any range.
 
     growth.observations for a given ``le`` is the growth of that bucket's cumulative counter
     summed over the range, which is the number of requests in the range at or below that
@@ -46,11 +59,10 @@ def percentile_sql(metric: str, quantile: str, why: str) -> str:
     it inflated every result.
     """
     return f"""{why}
--- Read from dbo.MetricRollups at one hour. The raw bucket rows are kept for 24 hours by the
--- catch-all rule and for six hours by the *_db_* rule, so a percentile over a wider range was
--- computed from whatever had survived rather than from the range. The rollup layer keeps the
--- same series for 30 days here and 60 for the database, and it has already differenced each
--- counter, so there is no window function below.
+-- Combines dbo.MetricRollups (one-hour summaries for everything already compacted) with
+-- dbo.MetricSamples (the live tail that has not yet outlived its raw retention). On a 24h
+-- view of a 24h-raw metric the rollup half returns nothing and the raw tail answers; on a
+-- 7d view or a 6h-raw *_db_* metric both halves meet at MIN(CollectedAtUtc) with no overlap.
 --
 -- The +Inf bucket is picked by its text rather than by a failed cast. TRY_CAST('+Inf' AS FLOAT)
 -- does return NULL on SQL Server, and the export relied on that to find the population, but a
@@ -60,22 +72,49 @@ def percentile_sql(metric: str, quantile: str, why: str) -> str:
 -- When the quantile falls above the largest finite bucket there is no number to report and
 -- this returns no data at all. That is the honest answer, not a broken panel: the buckets say
 -- the request was slower than the last boundary, and no boundary in between exists to name.
-WITH growth AS (
+WITH raw_floor AS (
+    SELECT ISNULL(MIN(CollectedAtUtc), CAST('9999-12-31' AS DATETIME2)) AS cutoff
+    FROM dbo.MetricSamples
+    WHERE MetricName = '{metric}'
+),
+rollup_growth AS (
     SELECT
         JSON_VALUE(Labels, '$.le') AS le_text,
         CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta
-    FROM dbo.MetricRollups
+    FROM dbo.MetricRollups, raw_floor
     WHERE MetricName = '{metric}'
       AND BucketMinutes = {ROLLUP_BUCKET}
       AND $__timeFilter(BucketStartUtc)
-), buckets AS (
+      AND BucketStartUtc < raw_floor.cutoff
+),
+raw_samples AS (
+    SELECT
+        CollectedAtUtc,
+        JSON_VALUE(Labels, '$.le') AS le_text,
+        [Value],
+        LAG([Value]) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_value
+    FROM dbo.MetricSamples
+    WHERE MetricName = '{metric}'
+      AND $__timeFilter(CollectedAtUtc)
+),
+growth AS (
+    SELECT le_text, delta FROM rollup_growth
+    UNION ALL
+    SELECT
+        le_text,
+        CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END AS delta
+    FROM raw_samples
+    WHERE previous_value IS NOT NULL
+),
+buckets AS (
     SELECT
         le_text,
         TRY_CAST(le_text AS FLOAT) AS upper_bound,
         SUM(delta) AS observations
     FROM growth
     GROUP BY le_text, TRY_CAST(le_text AS FLOAT)
-), total AS (
+),
+total AS (
     SELECT NULLIF(SUM(observations), 0) AS all_observations
     FROM buckets
     WHERE le_text = '+Inf'
@@ -90,53 +129,118 @@ SELECT CAST((
 
 
 def counter_rate_sql(metric: str, series: str, why: str) -> str:
-    """A per-minute counter rate read from rollups, split by a label-derived series.
+    """A per-minute counter rate over both the rollup history and the live raw tail.
 
-    The divisor is the rollup bucket width times the number of buckets in the point, not
-    $__interval_ms. A 60-minute rollup row landing in a narrower Grafana bucket would have its
-    whole hour divided by a few minutes and the line would jump by an order of magnitude.
+    Rollup rows are 60-minute summaries (one distinct BucketStartUtc per hour per series, so
+    every hour has span_minutes = 60). Raw buckets divide by the actual span between the
+    earliest previous_at and latest CollectedAtUtc in the group (falling back to
+    $__interval_ms / 60000.0 when only one timestamp exists), so both layers combine cleanly
+    even at the boundary bucket when $__interval >= 1h.
     """
     return f"""{why}
--- Read from dbo.MetricRollups at one hour: the raw rows for this metric are kept for six hours
--- by the *_db_* rule, so over a day this panel used to show six hours and be quiet about it.
--- Each rollup row is one hour, so the per-minute rate is its growth divided by 60, averaged
--- over however many rows land in one point of the chart.
-WITH growth AS (
+-- Reads dbo.MetricRollups (everything older than the raw retention cutoff) plus the live
+-- tail in dbo.MetricSamples so the most recent six hours of *_db_* metrics are visible
+-- immediately alongside multi-day history.
+WITH raw_floor AS (
+    SELECT ISNULL(MIN(CollectedAtUtc), CAST('9999-12-31' AS DATETIME2)) AS cutoff
+    FROM dbo.MetricSamples
+    WHERE MetricName = '{metric}'
+),
+rollup_per_hour AS (
     SELECT
+        $__timeGroup(BucketStartUtc, $__interval) AS bucket_at,
         BucketStartUtc,
         {series} AS series_name,
-        CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta
-    FROM dbo.MetricRollups
+        SUM(CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END) AS delta
+    FROM dbo.MetricRollups, raw_floor
     WHERE MetricName = '{metric}'
       AND BucketMinutes = {ROLLUP_BUCKET}
       AND $__timeFilter(BucketStartUtc)
+      AND BucketStartUtc < raw_floor.cutoff
+    GROUP BY $__timeGroup(BucketStartUtc, $__interval), BucketStartUtc, {series}
+),
+raw_samples AS (
+    SELECT
+        CollectedAtUtc,
+        {series} AS series_name,
+        [Value],
+        LAG([Value]) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_value,
+        LAG(CollectedAtUtc) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_at
+    FROM dbo.MetricSamples
+    WHERE MetricName = '{metric}'
+      AND $__timeFilter(CollectedAtUtc)
+),
+raw_per_bucket AS (
+    SELECT
+        $__timeGroup(CollectedAtUtc, $__interval) AS bucket_at,
+        series_name,
+        SUM(CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END) AS delta,
+        CAST(DATEDIFF(SECOND, MIN(previous_at), MAX(CollectedAtUtc)) / 60.0 AS FLOAT) AS span_minutes
+    FROM raw_samples
+    WHERE previous_value IS NOT NULL
+    GROUP BY $__timeGroup(CollectedAtUtc, $__interval), series_name
+),
+combined AS (
+    SELECT
+        bucket_at,
+        series_name,
+        SUM(delta) AS delta,
+        CAST(COUNT(*) * {ROLLUP_BUCKET}.0 AS FLOAT) AS span_minutes
+    FROM rollup_per_hour
+    GROUP BY bucket_at, series_name
+    UNION ALL
+    SELECT
+        bucket_at,
+        series_name,
+        delta,
+        CASE WHEN span_minutes > 0 THEN span_minutes ELSE $__interval_ms / 60000.0 END AS span_minutes
+    FROM raw_per_bucket
 )
 SELECT
-    $__timeGroupAlias(BucketStartUtc, $__interval),
+    bucket_at AS time,
     series_name AS metric,
-    CAST(SUM(delta) / (COUNT(*) * {ROLLUP_BUCKET}.0) AS FLOAT) AS value
-FROM growth
-GROUP BY $__timeGroup(BucketStartUtc, $__interval), series_name
+    CAST(SUM(delta) / NULLIF(SUM(span_minutes), 0) AS FLOAT) AS value
+FROM combined
+GROUP BY bucket_at, series_name
 ORDER BY 1"""
 
 
 def gauge_sql(names: list[str], case: str, why: str) -> str:
-    """A gauge read from rollups. ValueAvg is already the mean of the samples in the bucket."""
+    """A gauge over both the rollup history and the live last hour in MetricSamples."""
     joined = ", ".join(f"'{n}'" for n in names)
     return f"""{why}
--- Read from dbo.MetricRollups at one hour. These gauges are kept raw for one hour only, so
--- over any wider range the export showed a stub at the right edge and nothing else. The rollup
--- layer keeps them for two days, and ValueAvg is the mean of the samples in each bucket, so
--- averaging the buckets weights every hour equally rather than every sample equally.
+-- Reads dbo.MetricRollups for history beyond the one-hour raw window and dbo.MetricSamples
+-- for the live last hour so the chart never trails behind by up to an hour.
+WITH raw_floor AS (
+    SELECT ISNULL(MIN(CollectedAtUtc), CAST('9999-12-31' AS DATETIME2)) AS cutoff
+    FROM dbo.MetricSamples
+    WHERE MetricName IN ({joined})
+),
+combined AS (
+    SELECT
+        BucketStartUtc AS ts,
+        {case} AS metric,
+        CAST(ValueAvg AS FLOAT) AS reading
+    FROM dbo.MetricRollups, raw_floor
+    WHERE MetricName IN ({joined})
+      AND BucketMinutes = {ROLLUP_BUCKET}
+      AND $__timeFilter(BucketStartUtc)
+      AND BucketStartUtc < raw_floor.cutoff
+    UNION ALL
+    SELECT
+        CollectedAtUtc AS ts,
+        {case} AS metric,
+        CAST([Value] AS FLOAT) AS reading
+    FROM dbo.MetricSamples
+    WHERE MetricName IN ({joined})
+      AND $__timeFilter(CollectedAtUtc)
+)
 SELECT
-    $__timeGroupAlias(BucketStartUtc, $__interval),
-    {case} AS metric,
-    CAST(AVG(ValueAvg) AS FLOAT) AS value
-FROM dbo.MetricRollups
-WHERE MetricName IN ({joined})
-  AND BucketMinutes = {ROLLUP_BUCKET}
-  AND $__timeFilter(BucketStartUtc)
-GROUP BY $__timeGroup(BucketStartUtc, $__interval), {case}
+    $__timeGroupAlias(ts, $__interval),
+    metric,
+    CAST(AVG(reading) AS FLOAT) AS value
+FROM combined
+GROUP BY $__timeGroup(ts, $__interval), metric
 ORDER BY 1"""
 
 
@@ -184,11 +288,11 @@ def main() -> int:
     def element(name: str) -> dict:
         return elements[name]
 
-    # ---- 1. the percentiles: one formula, read from the layer that still has the data -------
+    # ---- 1. the percentiles & HTTP average: read both layers without overlap ----------------
     set_sql(element("panel-14"), percentile_sql(
         "miqat_http_request_duration_seconds_bucket", "0.5",
         "-- The middle of the distribution: what a typical request costs. The average is in the\n"
-        "-- table below it; the two together are what a user actually experiences."))
+        "-- panel beside it; the two together are what a user actually experiences."))
     set_sql(element("panel-15"), percentile_sql(
         "miqat_http_request_duration_seconds_bucket", "0.95",
         "-- The tail the budget is written against. A p95 far above p50 is a handful of slow\n"
@@ -197,6 +301,44 @@ def main() -> int:
         "miqat_http_request_duration_seconds_bucket", "0.99",
         "-- The worst 1%. If this is close to p95 the shape is uniform; a long way apart means a\n"
         "-- few pathological requests, and the bucketed boundaries say how pathological."))
+    set_sql(element("panel-17"), f"""-- Mean seconds per request over the range, from histogram growth across both the rollup
+-- history and the live raw tail so it always spans the same range as p50, p95, and p99.
+WITH raw_floor AS (
+    SELECT ISNULL(MIN(CollectedAtUtc), CAST('9999-12-31' AS DATETIME2)) AS cutoff
+    FROM dbo.MetricSamples
+    WHERE MetricName IN ('miqat_http_request_duration_seconds_sum', 'miqat_http_request_duration_seconds_count')
+),
+rollup_growth AS (
+    SELECT
+        MetricName,
+        CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta
+    FROM dbo.MetricRollups, raw_floor
+    WHERE MetricName IN ('miqat_http_request_duration_seconds_sum', 'miqat_http_request_duration_seconds_count')
+      AND BucketMinutes = {ROLLUP_BUCKET}
+      AND $__timeFilter(BucketStartUtc)
+      AND BucketStartUtc < raw_floor.cutoff
+),
+raw_samples AS (
+    SELECT
+        MetricName,
+        [Value],
+        LAG([Value]) OVER (PARTITION BY MetricName, Labels ORDER BY CollectedAtUtc) AS previous_value
+    FROM dbo.MetricSamples
+    WHERE MetricName IN ('miqat_http_request_duration_seconds_sum', 'miqat_http_request_duration_seconds_count')
+      AND $__timeFilter(CollectedAtUtc)
+),
+growth AS (
+    SELECT MetricName, delta FROM rollup_growth
+    UNION ALL
+    SELECT
+        MetricName,
+        CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END AS delta
+    FROM raw_samples
+    WHERE previous_value IS NOT NULL
+)
+SELECT CAST(SUM(CASE WHEN MetricName = 'miqat_http_request_duration_seconds_sum' THEN delta ELSE 0 END)
+            / NULLIF(SUM(CASE WHEN MetricName = 'miqat_http_request_duration_seconds_count' THEN delta ELSE 0 END), 0) AS FLOAT) AS value
+FROM growth""")
     set_sql(element("panel-24"), percentile_sql(
         "miqat_db_command_duration_seconds_bucket", "0.95",
         "-- The tail of database time. Slow queries sit here long before they move the average.\n"
@@ -204,7 +346,7 @@ def main() -> int:
         "-- that were already cumulative, against a denominator that was the sum of those\n"
         "-- cumulative counts rather than the request count. Every result was too large."))
 
-    # ---- 2. the database row: six hours of raw rows cannot fill a day -----------------------
+    # ---- 2. the database row: six hours of raw rows + 60 days of rollups -------------------
     set_sql(element("panel-21"), counter_rate_sql(
         "miqat_db_commands_total",
         "JSON_VALUE(Labels, '$.kind')",
@@ -217,26 +359,55 @@ def main() -> int:
         "-- because it is a fact about concurrency rather than about one bad query."))
     set_sql(element("panel-23"), f"""-- Mean seconds SQL Server spends per command, per verb. The API's own
 -- response time is mostly this chart plus the network.
--- A ratio, so the per-minute scaling above does not apply: sum growth over count growth is
--- the mean regardless of how wide the bucket is.
-WITH growth AS (
+-- Reads both dbo.MetricRollups (history) and dbo.MetricSamples (last 6h live tail) because
+-- a ratio of sum growth over count growth stays exact across both layers.
+WITH raw_floor AS (
+    SELECT ISNULL(MIN(CollectedAtUtc), CAST('9999-12-31' AS DATETIME2)) AS cutoff
+    FROM dbo.MetricSamples
+    WHERE MetricName IN ('miqat_db_command_duration_seconds_sum', 'miqat_db_command_duration_seconds_count')
+),
+rollup_growth AS (
     SELECT
-        BucketStartUtc,
+        BucketStartUtc AS ts,
         MetricName,
         JSON_VALUE(Labels, '$.kind') AS series_name,
         CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta
-    FROM dbo.MetricRollups
+    FROM dbo.MetricRollups, raw_floor
     WHERE MetricName IN ('miqat_db_command_duration_seconds_sum', 'miqat_db_command_duration_seconds_count')
       AND BucketMinutes = {ROLLUP_BUCKET}
       AND $__timeFilter(BucketStartUtc)
-), rates AS (
+      AND BucketStartUtc < raw_floor.cutoff
+),
+raw_samples AS (
     SELECT
-        $__timeGroup(BucketStartUtc, $__interval) AS bucket_at,
+        CollectedAtUtc AS ts,
+        MetricName,
+        JSON_VALUE(Labels, '$.kind') AS series_name,
+        [Value],
+        LAG([Value]) OVER (PARTITION BY MetricName, Labels ORDER BY CollectedAtUtc) AS previous_value
+    FROM dbo.MetricSamples
+    WHERE MetricName IN ('miqat_db_command_duration_seconds_sum', 'miqat_db_command_duration_seconds_count')
+      AND $__timeFilter(CollectedAtUtc)
+),
+growth AS (
+    SELECT ts, MetricName, series_name, delta FROM rollup_growth
+    UNION ALL
+    SELECT
+        ts,
+        MetricName,
+        series_name,
+        CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END AS delta
+    FROM raw_samples
+    WHERE previous_value IS NOT NULL
+),
+rates AS (
+    SELECT
+        $__timeGroup(ts, $__interval) AS bucket_at,
         series_name,
         SUM(CASE WHEN MetricName = 'miqat_db_command_duration_seconds_sum' THEN delta ELSE 0 END) AS sum_growth,
         SUM(CASE WHEN MetricName = 'miqat_db_command_duration_seconds_count' THEN delta ELSE 0 END) AS count_growth
     FROM growth
-    GROUP BY $__timeGroup(BucketStartUtc, $__interval), series_name
+    GROUP BY $__timeGroup(ts, $__interval), series_name
 )
 SELECT
     bucket_at AS time,
@@ -244,16 +415,46 @@ SELECT
     CAST(sum_growth / NULLIF(count_growth, 0) AS FLOAT) AS value
 FROM rates
 ORDER BY 1""")
+    append_to_sql(
+        element("panel-25"),
+        "SELECT CAST(SUM(CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END) AS FLOAT) AS value",
+        "SELECT CAST(ISNULL(SUM(CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END), 0) AS FLOAT) AS value",
+    )
     set_sql(element("panel-26"), f"""-- The whole vocabulary of command kinds in the range, with how each ended. This is
 -- the table to read when a line label above is not what you expected.
-WITH growth AS (
+-- Reads both dbo.MetricRollups and dbo.MetricSamples so the last six hours are included.
+WITH raw_floor AS (
+    SELECT ISNULL(MIN(CollectedAtUtc), CAST('9999-12-31' AS DATETIME2)) AS cutoff
+    FROM dbo.MetricSamples
+    WHERE MetricName = 'miqat_db_commands_total'
+),
+rollup_growth AS (
     SELECT
         JSON_VALUE(Labels, '$.kind') AS kind,
         CASE WHEN ValueLast >= ValueFirst THEN ValueLast - ValueFirst ELSE ValueLast END AS delta
-    FROM dbo.MetricRollups
+    FROM dbo.MetricRollups, raw_floor
     WHERE MetricName = 'miqat_db_commands_total'
       AND BucketMinutes = {ROLLUP_BUCKET}
       AND $__timeFilter(BucketStartUtc)
+      AND BucketStartUtc < raw_floor.cutoff
+),
+raw_samples AS (
+    SELECT
+        JSON_VALUE(Labels, '$.kind') AS kind,
+        [Value],
+        LAG([Value]) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_value
+    FROM dbo.MetricSamples
+    WHERE MetricName = 'miqat_db_commands_total'
+      AND $__timeFilter(CollectedAtUtc)
+),
+growth AS (
+    SELECT kind, delta FROM rollup_growth
+    UNION ALL
+    SELECT
+        kind,
+        CASE WHEN [Value] >= previous_value THEN [Value] - previous_value ELSE [Value] END AS delta
+    FROM raw_samples
+    WHERE previous_value IS NOT NULL
 )
 SELECT
     kind AS [Kind],
@@ -273,18 +474,38 @@ ORDER BY [Commands] DESC""")
         "CASE MetricName WHEN 'miqat_process_threads' THEN 'threads' ELSE 'handles' END",
         "-- Two numbers that only ever matter when they climb. Handles growing without bound\n"
         "-- is a leak of sockets or files; threads growing is work piling up behind a lock."))
-    set_sql(element("panel-62"), f"""-- How many one-hour rollup buckets saw the uptime gauge fall: one restart each.
--- A restart resets every counter on this dashboard, so the number explains a
--- discontinuity elsewhere rather than being one itself.
--- Read from rollups because the raw gauge is kept for one hour. A bucket reports a restart
--- when its last sample is below its first, so two restarts inside the same hour count once;
--- at one hour of resolution that is the finest answer the layer can give.
-SELECT CAST(COUNT(*) AS FLOAT) AS value
-FROM dbo.MetricRollups
-WHERE MetricName = 'miqat_uptime_seconds'
-  AND BucketMinutes = {ROLLUP_BUCKET}
-  AND $__timeFilter(BucketStartUtc)
-  AND ValueLast < ValueFirst""")
+    set_sql(element("panel-62"), f"""-- How many restarts happened in the range: rollup hours where uptime fell, plus any
+-- drop seen in the live last hour. A restart resets every counter on this dashboard, so the
+-- number explains a discontinuity elsewhere rather than being one itself.
+WITH raw_floor AS (
+    SELECT ISNULL(MIN(CollectedAtUtc), CAST('9999-12-31' AS DATETIME2)) AS cutoff
+    FROM dbo.MetricSamples
+    WHERE MetricName = 'miqat_uptime_seconds'
+),
+raw_samples AS (
+    SELECT
+        [Value],
+        LAG([Value]) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_value
+    FROM dbo.MetricSamples
+    WHERE MetricName = 'miqat_uptime_seconds'
+      AND $__timeFilter(CollectedAtUtc)
+),
+counts AS (
+    SELECT COUNT(*) AS cnt
+    FROM dbo.MetricRollups, raw_floor
+    WHERE MetricName = 'miqat_uptime_seconds'
+      AND BucketMinutes = {ROLLUP_BUCKET}
+      AND $__timeFilter(BucketStartUtc)
+      AND BucketStartUtc < raw_floor.cutoff
+      AND ValueLast < ValueFirst
+    UNION ALL
+    SELECT COUNT(*) AS cnt
+    FROM raw_samples
+    WHERE previous_value IS NOT NULL
+      AND [Value] < previous_value
+)
+SELECT CAST(SUM(cnt) AS FLOAT) AS value
+FROM counts""")
 
     for annotation in spec.get("annotations") or []:
         annotation_spec = annotation.get("spec") or {}
@@ -293,17 +514,37 @@ WHERE MetricName = 'miqat_uptime_seconds'
         query_spec = annotation_spec["query"]["spec"]
         query_spec["rawSql"] = f"""-- Marks every restart on every panel: the uptime gauge only falls when a new
 -- process starts reporting. Every counter on this dashboard resets with it.
--- One hour of rollups rather than raw rows: the gauge is kept raw for one hour, so over any
--- wider range the export marked only the most recent restart and looked as though the others
--- had never happened.
+-- Reads both the one-hour rollups and the live raw hour so a recent restart shows at once.
+WITH raw_floor AS (
+    SELECT ISNULL(MIN(CollectedAtUtc), CAST('9999-12-31' AS DATETIME2)) AS cutoff
+    FROM dbo.MetricSamples
+    WHERE MetricName = 'miqat_uptime_seconds'
+),
+raw_samples AS (
+    SELECT
+        CollectedAtUtc,
+        [Value],
+        LAG([Value]) OVER (PARTITION BY Labels ORDER BY CollectedAtUtc) AS previous_value
+    FROM dbo.MetricSamples
+    WHERE MetricName = 'miqat_uptime_seconds'
+      AND $__timeFilter(CollectedAtUtc)
+)
 SELECT
     BucketStartUtc AS time,
     'Miqat API restarted' AS text
-FROM dbo.MetricRollups
+FROM dbo.MetricRollups, raw_floor
 WHERE MetricName = 'miqat_uptime_seconds'
   AND BucketMinutes = {ROLLUP_BUCKET}
   AND $__timeFilter(BucketStartUtc)
+  AND BucketStartUtc < raw_floor.cutoff
   AND ValueLast < ValueFirst
+UNION ALL
+SELECT
+    CollectedAtUtc AS time,
+    'Miqat API restarted' AS text
+FROM raw_samples
+WHERE previous_value IS NOT NULL
+  AND [Value] < previous_value
 ORDER BY 1"""
 
     # ---- 4. the Site variable has to mean something ----------------------------------------
@@ -362,11 +603,18 @@ SELECT CAST(DATEDIFF(SECOND,
     # ---- 7. the range has to be one the raw layer can actually answer ----------------------
     spec["timeSettings"]["from"] = "now-24h"
 
-    # ---- 8. the selector's label says what it does -----------------------------------------
+    # ---- 8. the selector's label, live targets, and current default ------------------------
+    target_query = (
+        "SELECT DISTINCT Target FROM dbo.HealthChecks "
+        "WHERE CheckedAtUtc > DATEADD(day, -7, SYSUTCDATETIME()) ORDER BY Target"
+    )
     for variable in spec.get("variables") or []:
         variable_spec = variable.get("spec") or {}
         if variable_spec.get("name") == "target":
             variable_spec["label"] = "Site (health panels)"
+            variable_spec["current"] = {"text": "api", "value": "api"}
+            variable_spec["definition"] = target_query
+            ((variable_spec.get("query") or {}).get("spec") or {})["__legacyStringValue"] = target_query
 
     # ---- 9. four rows left a gutter down their right edge ----------------------------------
     rows = spec["layout"]["spec"]["rows"]

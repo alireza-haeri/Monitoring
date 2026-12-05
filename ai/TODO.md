@@ -277,14 +277,36 @@ jobها در پاس می‌آیند. پس هر میزبانِ قبلی پیش ا
 خطا می‌دهد؛ چون روی index اجرا می‌شود نه روی `.gitignore`، فایلی که یک بار
 ردیابی شده را دوباره رد نمی‌کند.
 
-**تأیید CI روی `5670d7f`:** هر سه job سبز — `schema against SQL Server`،
-و `full` روی هر دو runner با **۵۰۲/۵۰۲ تست** (قبلاً ۲۵۷؛ چون ۵۶+۱۲ پنل زیر
-همه‌ی theory‌ها خوانده می‌شوند). گاردهای پایتون هم محلی: `check-delimiters`
-۸۳ فایل، `check-sql` ۲۱ ثابت، `verify-dashboards` **۲ داشبورد** (قبلاً ۱)،
-`check-admin-page` ۸ بخش.
+**J5. خواندنِ صرفِ `MetricRollups` پنجره‌ی پیش‌فرض ۲۴ساعته را خالی می‌گذاشت.**
+پس از اجرای واقعی داشبورد روی گرافانا دیده شد که `panel-14/15/16` (`p50`, `p95`,
+`p99`) خالی بودند با اینکه `panel-17` (`Average`) مقدار `15.771 ms` داشت. دلیل:
+`miqat_http_request_duration_seconds_bucket` با قانون `*` مچ می‌شود که ۲۴ ساعت
+خام نگه می‌دارد؛ پس تا ۲۴ ساعت نگذرد هیچ سطری از آن به `MetricRollups` نمی‌رود و
+روی `Last 24 hours` صرفاً خواندن `MetricRollups` صفر سطر می‌دید (به همین شکل
+پنل‌های `*_db_*` شش ساعت اخیر را نمی‌دیدند). اکنون هر ۱۱ پنلِ rollupشده +
+`panel-17` + annotation `API restarts` دو-لایه شدند: `MetricRollups` برای
+`BucketStartUtc < MIN(MetricSamples.CollectedAtUtc)` (Index Seek) و `MetricSamples`
+برای دنباله‌ی زنده‌ی هنوز-خلاصه‌نشده، بدون همپوشانی و بدون گپ. همچنین پیش‌فرض
+متغیر `target` از `Web.Api` به `api` (مطابق نام‌گذاری جدید میزبان) و dropdown به
+۷ روز اخیر محدود شد، و `panel-25` (`Deadlocks`) `ISNULL(..., 0)` گرفت.
 
-**باز:** (۱) کوئری‌های داشبورد روی SQL Server واقعی اجرا نشده‌اند؛
-(۲) `autoRefresh: 1m` دست‌نخورده است و ۵۵ کوئری در دقیقه روی دیتابیس زنده
-می‌فرستد؛ (۳) uid دیتاسورس هنوز در هر ۵۵ کوئری تحت‌اللفظی است؛
-(۴) ایندکس پوششی روی `MetricSamples` اضافه نشده — تصمیمش روی دیتابیس
-زنده‌ی صاحب پروژه است نه روی یک فایل در مخزن.
+**J6. انفجار سری‌های `OPTIONS` با GUID واقعی در داده‌ی زنده‌ی Miqat API.**
+روی گرافانای زنده بیش از ۶۰ سری مجزا از `OPTIONS /api/v1/evaluation-criteria/{guid}`،
+`OPTIONS /api/v1/classes/{guid}/...` و `OPTIONS /api/v1/instructors/{guid}` در
+`miqat_http_request_duration_seconds_*` ثبت شده بود، در حالی که `GET/POST/PUT/DELETE`
+از template (`{criterionId}`, `{classId}`) استفاده می‌کردند. همچنین `GET /favicon.ico`
+صددرصد خطا می‌خورد و بیشینه‌ی سهم خطا را در یک دقیقه به ۵۰٪ می‌رساند. این دو باید در
+کد خودِ Miqat API اصلاح شوند (فیلتر کردن یا route-template کردن `OPTIONS` در middleware
+متریک‌ها، نه در مانیتور).
+
+**تأیید CI روی `5670d7f` (پیش از دور دوم دو-لایه):** هر سه job سبز — `schema against SQL Server`،
+و `full` روی هر دو runner با **۵۰۲/۵۰۲ تست** (قبلاً ۲۵۷؛ چون ۵۶+۱۲ پنل زیر
+همه‌ی theory‌ها خوانده می‌شوند). گاردهای پایتون روی تغییرات دو-لایه: `check-delimiters`
+۸۳ فایل، `check-sql` ۲۱ ثابت، `verify-dashboards` **۲ داشبورد**، به علاوهٔ پارس T-SQL
+۵۸ کوئری با `sqlglot` و شبیه‌سازی دو-لایه در SQLite؛ تأیید جدید CI در همین کمیت اجرا
+می‌شود.
+
+**باز:** (۱) کوئری‌های دو-لایه‌ی جدید روی SQL Server واقعی اجرا نشده‌اند تا کاربر
+دوباره import کند؛ (۲) `autoRefresh: 1m` دست‌نخورده است؛ (۳) uid دیتاسورس هنوز
+در ۵۵ کوئری تحت‌اللفظی است؛ (۴) ایندکس پوششی روی `MetricSamples` اضافه نشده؛
+(۵) رفع ثبت‌نامِ خامِ `OPTIONS` با GUID واقعی در خود Miqat API (بند `J6`).

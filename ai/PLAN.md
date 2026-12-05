@@ -425,7 +425,7 @@ SqlException 208  Invalid object name 'dbo.MetricRollups'        ← از compac
 
 صاحب پروژه داشبورد خودش را فرستاد و گفت «مشکلات فراوانی دارد، لطفاً کامل بررسی کن —
 هم از نظر قشنگی، هم کاربردی، هم سرعت، هم کارایی». بررسیِ کامل در `GRAFANA-REVIEW.md`
-است (یازده بخش). نقص ریشه‌ای یک جمله است:
+است (دوازده بخش). نقص ریشه‌ای یک جمله است:
 
 > داشبورد **دو روز** داده می‌خواست و فقط `dbo.MetricSamples` و `dbo.HealthChecks`
 > را می‌خواند — در حالی که قاعده‌های retention پیش‌فرض، `miqat_process_*` و
@@ -472,3 +472,24 @@ SqlException 208  Invalid object name 'dbo.MetricRollups'        ← از compac
 > Server واقعی اجرا نشده‌اند (اینجا SQL Server نیست)، `autoRefresh: 1m` دست
 > نخورده، و uid دیتاسورس هنوز در ۵۵ کوئری تحت‌اللفظی است. ایندکس پوششی روی
 > `MetricSamples` هم اضافه نشد — تصمیمش روی دیتابیس زنده است نه روی یک فایل.
+
+### ۱۶.۱۱ دور دوم اصلاحات پس از اجرای واقعی روی گرافانا
+
+وقتی صاحب پروژه فایل را روی گرافانای زنده import کرد، دو مسئله فوری دیده شد:
+
+1. **خواندن صرف `MetricRollups` روی بازه‌ی `Last 24 hours` سه کارت `p50`/`p95`/`p99` را خالی می‌گذاشت**
+   (با وجود `Average = 15.771 ms` روی `MetricSamples`)، و ۶ ساعت زنده‌ی پنل‌های
+   Database (`*_db_*`) نیز در `MetricRollups` نبود. دلیل: `CompactionEngine` فقط
+   ردیف‌هایی را خلاصه می‌کند که از `RawRetentionMinutes` گذشته باشند (۲۴ ساعت برای
+   `*` و ۶ ساعت برای `*_db_*`). **راه‌حل:** هر ۱۱ پنلِ rollupشده به همراه
+   `panel-17` (`Average response time`) و annotation `API restarts` به الگوی دو-لایه
+   تبدیل شدند: `MetricRollups` برای `BucketStartUtc < MIN(MetricSamples.CollectedAtUtc)`
+   و `MetricSamples` برای دنباله‌ی زنده، بدون همپوشانی و بدون گپ روی هیچ بازه‌ای.
+2. **متغیر `target` هنوز روی `Web.Api` بود** در حالی که نام targetهای میزبان به `api`،
+   `app` و `landing` تغییر کرده بود؛ پیش‌فرض `target` به `api` و query آن به ۷ روز
+   اخیر محدود شد، و `panel-25` (`Deadlocks`) `ISNULL(..., 0)` گرفت تا به‌جای خانه‌ی
+   خالی `0` نمایش دهد.
+
+همچنین روی داده‌ی زنده مشاهده شد که `OPTIONS`های CORS با GUID و تاریخ واقعی در labelِ
+`route` ثبت می‌شوند (بیش از ۶۰ سری مجزا) و `GET /favicon.ico` صددرصد خطا می‌دهد —
+ثبت در `TODO.md` (بند `J6`) برای اصلاح در خود Miqat API.
