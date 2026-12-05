@@ -304,6 +304,12 @@ full (windows-latest)         success   Passed! Failed: 0, Passed: 502, Total: 5
 3. **`panel-25` (`Deadlocks (range)`) به جای `0` جای خالی نشان می‌داد** وقتی ددلاکی نبود — `ISNULL(..., 0)` اضافه شد.
 4. **ناهنجاری کشف‌شده در داده‌ی زنده‌ی Miqat API (بیرون از داشبورد):**
    در `Response time per minute by route` بیش از ۶۰ سریِ تک‌تک برای درخواست‌های `OPTIONS` با GUID و تاریخ واقعی ثبت شده بود (مثل `OPTIONS /api/v1/evaluation-criteria/{guid}`) در حالی که `GET/POST/PUT/DELETE` از route template تمیز استفاده می‌کردند، و `GET /favicon.ico` با خطای ۱۰۰٪ قله‌ی خطای دقیقه‌ای را به ۵۰٪ می‌رساند. این مورد به `TODO.md` (بند `J6`) اضافه شد تا در کد خود Miqat API رفع شود.
+5. **دور سوم — رفع ۳ باگِ شمارش counterهای Prometheus در ۴۴ پنل + `API restarts`:**
+   مقایسه‌ی مستقیم `/metrics` زنده‌ی Miqat API با نمایش گرافانا (`Last 24 hours`، بعد از ری‌استارت شبانه‌ی `21:56`) نشان داد رویدادهای کم‌تکرار و پس از ری‌استارت (`PUT .../status`, `kavenegar`, `sms_sent ClassAssigned`, `placement_applied=2`, `INSERT=2`, `UPDATE=1`) صفر یا ناقص دیده می‌شوند. در این بازنویسی:
+   - `LAG` روی کل پنجره‌ی باقی‌مانده و پیش از `$__timeFilter` محاسبه می‌شود.
+   - `scrape_state` با متریک‌های مرجعِ هم‌رده یا کوتاه‌تر در retention (`REF_6H` برای `*_db_*`, `REF_24H` / `REF_24H_ROLLUP` برای HTTP/Outbound، `REF_48H` برای رویدادهای کسب‌وکار) تولد واقعی سری (`st.prev_scrape IS NOT NULL` → شمارش `[Value]`) را از شروع بازه‌ی حذف‌شده در لبهٔ retention (`st.prev_scrape IS NULL` → `0`) تفکیک می‌کند و ری‌استارت‌های با `[Value] >= previous_value` (هم پس از غیبت بین اسکریپ‌ها با `previous_at < st.prev_scrape` و هم همزمان با افت پیوسته‌ی شمارنده‌های مرجع در `restart_marks`) دقیق شمارده می‌شوند.
+   - دو-لایه‌ها از `rollup_boundary.end_utc` (همسو با `$__timeFilter(BucketStartUtc)`) استفاده می‌کنند تا باکت ساعت لبه‌ی قطع نه دوبار شمرده شود و نه در ساعت اول حذف گردد؛ همچنین ری‌استارت‌های بین باکت‌های `MetricRollups` (`ValueFirst < prev_last`) در `panel-62` و annotation لحاظ شدند.
+   - `panel-10`, `panel-19`, `panel-29` از `ELSE 0` به `ELSE [Value]` اصلاح شدند؛ `panel-21/22` با `effective_prev_at` نرخ دقیق می‌گیرند؛ و `panel-19/23/29` با `active_series` (`HAVING SUM(count_growth) > 0`) فقط مسیرها/سرویس‌های فعال در بازه را در legend نگه می‌دارند.
 
 ---
 
@@ -311,7 +317,7 @@ full (windows-latest)         success   Passed! Failed: 0, Passed: 502, Total: 5
 
 اینها را **نتوانستم** در این محیط راستی‌آزمایی کنم و نباید وانمود کنم شده:
 
-1. **کوئری‌های دو-لایه‌ی جدید هنوز روی SQL Server واقعی اجرا نشده‌اند.** نحو T-SQL هر ۵۸ کوئری، annotation و متغیر با `sqlglot (read='tsql')` بررسی شد و منطق هر الگوی دو-لایه روی داده‌ی ساعتی/دقیقه‌ای شبیه‌سازی شد، اما اجرای واقعی روی SQL Server فقط پس از import مجدد روی گرافانای کاربر قطعی می‌شود.
+1. **کوئری‌های جدید هنوز روی SQL Server واقعی اجرا نشده‌اند.** در این محیط `sqlglot` و SQL Server وجود ندارد؛ همه‌ی گاردهای مخزن (`verify-dashboards.py`, `check-delimiters.py`, `check-sql.py`) پاس شدند و ۵۴ کوئری غیر-`OPENJSON` روی SQLite (با شبیه‌سازی کامل بازه‌های `1h`/`6h`/`24h`/`48h` و ری‌استارت سریع زیر ۶۰ ثانیه و `1 == 1`) راستی‌آزمایی شدند، اما اجرای واقعی روی SQL Server فقط پس از import مجدد روی گرافانای کاربر قطعی می‌شود.
 2. **`autoRefresh: 1m` دست‌نخورده ماند.** ۵۵ کوئری در دقیقه روی دیتابیس زنده‌ی شماست.
    کاهشش به `5m` یک تصمیم درباره‌ی بار سرور شماست، نه درباره‌ی صحت داشبورد.
 3. **uid دیتاسورس `cg5k36rlzrvnke` هنوز تحت‌اللفظی است** در هر ۵۵ کوئری. افزودن یک
